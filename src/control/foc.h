@@ -14,6 +14,7 @@
 
 #include "foc_math.h"
 #include "pi.h"
+#include "observer.h"
 
 typedef enum {
     FOC_MODE_OFF = 0,      /* duties 50 %, zero voltage, integrators reset */
@@ -33,7 +34,26 @@ typedef struct {
     float accel_max;             /* speed reference ramp [rad/s^2] (mechanical) */
     float dt_comp;               /* dead-time compensation, td / Tpwm; 0 = off  */
     float j;                     /* inertia for speed-loop tuning [kg m^2]     */
+
+    /* sensorless operation (step 4); sensorless = 0 uses the encoder angle */
+    int   sensorless;
+    int   obs_shadow;            /* run the observer while the encoder controls (diagnostics) */
+    float align_time;            /* hold the current vector still first, so the rotor lines up [s] */
+    float if_current;            /* I/f start-up current, peak [A]              */
+    float if_accel;              /* I/f frequency ramp [rad/s^2] (mechanical)   */
+    float w_handover;            /* speed where the observer takes over [rad/s] */
+    float merge_time;            /* d current left over from I/f decays over this [s]  */
+    float lock_time;             /* observer must agree with I/f this long first [s]   */
+    float pll_bw_hz;             /* observer PLL bandwidth                      */
+    float w_max;                 /* highest speed the observer is sized for [rad/s] */
 } foc_config_t;
+
+typedef enum {
+    SL_ALIGN = 0,                /* current vector ramped up at a fixed angle: rotor lines up */
+    SL_IF,                       /* open-loop: current vector rotated at a ramped frequency */
+    SL_MERGE,                    /* observer angle + speed loop, I/f's d current ramps out  */
+    SL_CLOSED                    /* observer angle and speed, speed loop closed             */
+} sl_state_t;
 
 typedef struct {
     float ia, ib;                /* measured phase currents [A]       */
@@ -59,6 +79,17 @@ typedef struct {
     float theta_m_prev;
     int   speed_cnt;
     int   started;
+
+    /* sensorless */
+    observer_t obs;
+    sl_state_t sl;
+    float theta_ol, w_ol;        /* I/f angle (electrical) and speed (mechanical) */
+    float align_t;               /* time spent aligning [s]                       */
+    float merge_t, merge_id0;    /* merge progress [s], d current at its start    */
+    ab_t  i_ab;                  /* measured current, alpha/beta                  */
+    float lock_t;                /* how long the observer has agreed with I/f [s] */
+    float w_lock;                /* observer speed through a 20 ms filter, for the lock check */
+    ab_t  v_hist[2];             /* alpha/beta commands of the last two periods   */
 } foc_t;
 
 void  foc_init(foc_t *f, const foc_config_t *cfg);

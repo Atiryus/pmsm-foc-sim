@@ -19,6 +19,16 @@ void bench_default_config(foc_config_t *c)
     c->bw_speed_hz   = 40.0f;         /* about 1/12 of the current loop */
     c->accel_max     = 3000.0f / 60.0f * 6.2831853f / 0.2f;   /* 0 -> 3000 rpm in 0.2 s */
     c->dt_comp       = 0.0f;
+    c->sensorless    = 0;
+    c->obs_shadow    = 0;
+    c->align_time    = 0.2f;          /* 0.1 s current ramp + 0.1 s hold */
+    c->if_current    = 2.0f;          /* 0.84 N m available during start-up */
+    c->if_accel      = 1000.0f / 60.0f * 6.2831853f;   /* 1000 rpm/s */
+    c->w_handover    = 300.0f / 60.0f * 6.2831853f;    /* 10 % of rated speed */
+    c->merge_time    = 0.05f;
+    c->lock_time     = 0.1f;
+    c->pll_bw_hz     = 50.0f;
+    c->w_max         = 3300.0f / 60.0f * 6.2831853f;
 }
 
 void bench_init(bench_t *b, const foc_config_t *cfg)

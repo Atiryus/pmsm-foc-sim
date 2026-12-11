@@ -5,8 +5,9 @@ field-oriented current control, and sensorless speed estimation. The control
 code is written the way it would run in a 10 kHz PWM interrupt on an MCU, so it
 can later move to real hardware.
 
-> Work in progress. Steps 1-3 (motor/inverter model, V/f baseline, sensored FOC,
-> realistic sensing) are done; the sensorless observer follows.
+> Work in progress. Steps 1-4 (motor/inverter model, V/f baseline, sensored FOC,
+> realistic sensing, sensorless FOC) are done; an induction-motor VFD and
+> protections follow.
 
 ## Motor
 
@@ -100,6 +101,87 @@ offset (20 mV on a typical shunt amplifier) causes 47 rpm of speed ripple at
 takes the current direction from the reference, not the measurement, because the
 measured current is noisy around its zero crossings.
 
+## Step 4: sensorless FOC
+
+The encoder is gone. The rotor angle and speed now come from the motor's own
+back-EMF, estimated from the same two phase currents and the voltage the
+inverter was told to apply. At standstill there is no back-EMF, so the drive
+starts open-loop and hands over once the estimate is good.
+
+![Sensorless start and observer accuracy](docs/sensorless.png)
+
+### Start-up sequence (`src/control/foc.c`)
+
+1. **Align** (0.2 s): the current is ramped up to 2 A at a fixed angle and the
+   rotor turns onto it. A rotor that happens to sit exactly opposite feels no
+   torque, so the vector is held at two angles 90° apart and slides between them.
+   Tested from 12 rotor angles in both directions: the motor never starts
+   backwards.
+2. **I/f**: the 2 A vector is rotated at a ramped frequency (1000 rpm/s) and the
+   rotor follows it like a synchronous motor, lagging by its load angle. The
+   observer runs from the start.
+3. **Switch-over** at 300 rpm, once the observer speed has agreed with the I/f
+   frequency within 10 % for 100 ms without a break. The control angle jumps to
+   the observer angle in one step. To keep the torque, the measured current is
+   projected onto the observer's q axis and the speed loop starts from that
+   (integrator preload) and from the observed speed. The d current I/f was
+   carrying makes no torque in a surface PMSM; it is ramped out over 50 ms.
+4. **Sensorless FOC**: the observer supplies the angle for Park and the speed for
+   the speed loop.
+
+A first version slid the angle from I/f to the observer over 50 ms instead. It
+worked with exact sensors but lost the rotor in reverse with 2.5 A I/f current:
+during the slide the torque was set open-loop, the rotor slowed to 100 rpm and the
+observer, now below its useful speed, let go. Switching in one step with the speed
+loop already closed removed that failure.
+
+### Observer (`src/control/observer.c`)
+
+- **Sliding-mode current observer** in the stationary frame: a motor model
+  predicts the current, and the correction term needed to keep the prediction on
+  the measurement is the back-EMF. A boundary layer turns the switching function
+  into a high linear gain (48 V/A) near zero, which avoids chattering.
+- **PLL** on the normalised back-EMF (50 Hz bandwidth, damping 0.7) for angle and
+  speed. Normalising makes the loop gain independent of speed. The PLL error is
+  signed with the commanded direction: taking the sign from the PLL's own speed
+  made it lock 180° off at low speed.
+- **Timing**: the observer's low-pass lag atan(ωL / (R + K)) is added back, and
+  half a PWM period is taken off because the back-EMF estimate comes from an Euler
+  step over the last period. Without these the angle error grows linearly with
+  speed, to −7.8° at 3000 rpm; with them it is under 0.1° at every speed.
+
+### Where the estimate goes wrong
+
+Measured with the encoder in control and the observer running alongside, so the
+operating point is exact (`src/sim/sim_observer.c`, right-hand plot):
+
+| Error source | Angle error | Why |
+| --- | --- | --- |
+| Sensor noise, ADC, residual offset | 0.6° rms at 300 rpm, 7.6° at 30 rpm | A fixed voltage error against a back-EMF that shrinks with speed |
+| Dead-time, no compensation | 2.2° rms at 300 rpm | The six-step voltage error appears as 6×fe angle ripple |
+| Dead-time with compensation | 0.6° rms at 300 rpm | Step-3 compensation, reused |
+| Resistance +30 % (hot motor) | < 0.1° | With i_d = 0 the current is in phase with the back-EMF, so a wrong R changes its size, not its angle |
+| Inductance −20 % (saturation) | −0.9°, constant | The error ΔL·ω·i_q is at 90° to the back-EMF ψ·ω: angle ΔL·i_q/ψ, independent of speed, proportional to load |
+
+The last two rows were checked against the closed form (within 6 %). The table
+is also the reason for the 300 rpm handover: below about 150 rpm the angle
+scatter with real sensors passes 2°, and at 30 rpm it is 14°.
+
+### Tuning limits found in a sweep
+
+864 starts (I/f current 1.5–4 A, load 0–0.4 N·m, handover 200–500 rpm, PLL
+30–100 Hz, 4 rotor angles, both directions, typical sensors):
+
+- With PLL ≥ 50 Hz and handover ≥ 300 rpm, every start reached the set speed.
+- PLL 30 Hz with the 20 Hz speed loop: the speed oscillates by ±40 rpm. The PLL is
+  inside the speed loop, so it needs to be at least ~2.5× faster.
+- Handover at 200 rpm with 2 A: I/f oscillates too much to pass the lock check, so
+  the drive stays in I/f (safe, but it never gets out). More current fixes it.
+
+The speed loop runs at 20 Hz here (40 Hz with the encoder), well inside the PLL.
+At 1500 rpm with typical sensors the speed holds within ±3 rpm, and a 0.2 → 0.6
+N·m load step dips it by 293 rpm, recovering in about 0.1 s.
+
 ## Model
 
 - **Motor** (`src/plant/pmsm.c`): dq-frame equations integrated with fixed-step RK4
@@ -116,6 +198,10 @@ measured current is noisy around its zero crossings.
 - **Sensing tests** (`tests/test_sensing.c`): ADC and encoder resolution, offset
   calibration accuracy, the dead-time model, and the 1×, 2× and 6×fe torque
   ripple of each imperfection against closed forms.
+- **Sensorless tests** (`tests/test_sensorless.c`): observer accuracy in both
+  directions, the R and L error terms against closed forms, low-speed scatter,
+  full starts with load step (exact and typical sensors, reverse, rated speed),
+  starts from 12 rotor angles, and staying in I/f below the handover speed.
 
 ## Build and run
 
@@ -131,5 +217,6 @@ mingw32-make plots    # runs the scenarios and redraws the figures in docs/
 1. Motor and inverter model, open-loop V/f baseline - **done**
 2. Sensored FOC: Clarke/Park, dq current PI loops, SVPWM, speed loop - **done**
 3. Realistic sensing: ADC quantisation, offset and noise, inverter dead-time - **done**
-4. Sensorless: sliding-mode observer + PLL, I/f start-up and hand-over
-5. Protection: over-current and over-voltage trips, fault handling
+4. Sensorless: sliding-mode observer + PLL, alignment, I/f start-up and hand-over - **done**
+5. Induction motor and classic VFD: V/f with boost and slip compensation, current limit
+6. Protection: over-current and over-voltage trips, fault handling

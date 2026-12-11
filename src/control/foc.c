@@ -25,6 +25,11 @@ void foc_init(foc_t *f, const foc_config_t *cfg)
     f->theta_m_prev = 0.0f;
     f->speed_cnt = 0;
     f->started = 0;
+
+    obs_init(&f->obs, cfg->rs, cfg->ld, cfg->psi_f, cfg->pole_pairs * cfg->w_max, cfg->ts, cfg->pll_bw_hz);
+    f->sl = SL_ALIGN;
+    f->theta_ol = f->w_ol = f->align_t = f->merge_t = f->merge_id0 = f->lock_t = f->w_lock = 0.0f;
+    f->v_hist[0].alpha = f->v_hist[0].beta = f->v_hist[1].alpha = f->v_hist[1].beta = 0.0f;
 }
 
 void foc_set_mode(foc_t *f, foc_mode_t mode)
@@ -34,8 +39,101 @@ void foc_set_mode(foc_t *f, foc_mode_t mode)
         pi_reset(&f->pi_q);
         pi_reset(&f->pi_w);
         f->w_ref = f->w_m;               /* ramp starts from the present speed */
+        if (mode != FOC_MODE_SPEED) { f->sl = SL_ALIGN; f->align_t = f->lock_t = 0.0f; }  /* a sensorless start begins with alignment, then I/f */
     }
     f->mode = mode;
+}
+
+/* Sensorless angle source, run every PWM period in speed mode.
+ * Align: the current is ramped up at a fixed angle so the rotor, wherever it was,
+ * turns onto it and settles before anything rotates.
+ * I/f: a current of fixed amplitude is rotated at a ramped frequency; the rotor
+ * follows it like a synchronous motor on a stiff supply, lagging by the load angle.
+ * Merge: once the observer has a back-EMF to lock on, the control angle switches
+ * to the observer angle and the speed loop takes over, starting from the torque
+ * current the motor was making; the left-over d current decays over merge_time. */
+static float sensorless_angle(foc_t *f)
+{
+    const foc_config_t *c = &f->cfg;
+    float th_obs = obs_angle(&f->obs);
+    float dir = f->w_target < 0.0f ? -1.0f : 1.0f;      /* everything below works on magnitudes */
+    float w_cmd = fabsf(f->w_target);
+
+    if (f->sl == SL_ALIGN) {
+        /* The rotor angle is unknown at standstill. The current is ramped up at a
+         * fixed angle and the rotor turns until its d axis lies on it. A rotor that
+         * happens to sit exactly opposite feels no torque (unstable balance), so
+         * the vector is held at two angles 90 deg apart: whatever the first one
+         * missed, the second one catches; the vector slides between them rather than
+         * jumping, to keep the swing small. The I/f start then begins from 0. */
+        f->align_t += c->ts;
+        float half = 0.5f * c->align_time;
+        float s = f->align_t / (0.5f * half);                 /* ramp over the first quarter */
+        /* first half at -90 deg, then a 90 deg slide to 0 over the third quarter */
+        float slide = (f->align_t - half) / (0.5f * half);
+        slide = slide < 0.0f ? 0.0f : (slide > 1.0f ? 1.0f : slide);
+        f->theta_ol = wrap_2pi(-dir * 0.5f * FOC_PI * (1.0f - slide));
+        f->id_ref = 0.0f;
+        f->iq_ref = dir * c->if_current * (s < 1.0f ? s : 1.0f);
+        if (f->align_t >= c->align_time) f->sl = SL_IF;
+        return f->theta_ol;
+    }
+
+    if (f->sl == SL_IF) {
+        float target = dir * (w_cmd < c->w_handover ? w_cmd : c->w_handover);
+        float step = c->if_accel * c->ts;
+        f->w_ol += clampf(target - f->w_ol, -step, step);
+        f->theta_ol = wrap_2pi(f->theta_ol + c->pole_pairs * f->w_ol * c->ts);
+        f->id_ref = 0.0f;
+        f->iq_ref = dir * c->if_current;
+    }
+
+    switch (f->sl) {
+    case SL_IF: {
+        float we_ol = c->pole_pairs * f->w_ol;
+        /* (0.999: the ramp approaches w_handover from below in float steps) */
+        int fast_enough = w_cmd >= 0.999f * c->w_handover && fabsf(f->w_ol) >= 0.999f * c->w_handover;
+        /* locked: the observer speed, through a 20 ms filter, agrees with the I/f
+         * frequency within 10 %, without a break, for lock_time. The raw PLL speed
+         * is too noisy and a single agreeing sample is not proof: merging onto a
+         * wrong angle reverses the motor. */
+        int agrees = fabsf(f->w_lock - we_ol) < 0.1f * fabsf(we_ol);
+        f->lock_t = (fast_enough && agrees) ? f->lock_t + c->ts : 0.0f;
+        if (f->lock_t >= c->lock_time) {
+            /* Switch to the observer angle in one step, keeping the torque: the
+             * measured current, seen in the observer frame, gives the q current the
+             * motor is making now; the speed loop starts from it (integrator) and
+             * from the observed speed. Only the d current, which makes no torque in
+             * a surface PMSM, is left over; it is ramped out during the merge. */
+            float so = sinf(th_obs), co = cosf(th_obs);
+            dq_t i_obs = park(f->i_ab, so, co);
+            f->sl = SL_MERGE;
+            f->merge_t = 0.0f;
+            f->merge_id0 = i_obs.d;
+            f->pi_w.integ = i_obs.q;
+            f->iq_ref = i_obs.q;
+            f->w_m = f->obs.w_filt / c->pole_pairs;
+            f->w_ref = f->w_m;
+            f->id_ref = i_obs.d;
+            return th_obs;
+        }
+        return f->theta_ol;
+    }
+    case SL_MERGE: {
+        /* observer angle, speed loop running; only the left-over d current decays */
+        f->merge_t += c->ts;
+        float s = f->merge_t / c->merge_time;
+        if (s >= 1.0f) {
+            f->sl = SL_CLOSED;
+            f->id_ref = 0.0f;
+        } else {
+            f->id_ref = f->merge_id0 * (1.0f - s);
+        }
+        return th_obs;
+    }
+    default:
+        return th_obs;
+    }
 }
 
 /* Speed from the encoder: angle difference over one speed-loop period, low-pass filtered. */
@@ -61,11 +159,19 @@ abc_t foc_step(foc_t *f, const foc_inputs_t *in)
     const foc_config_t *c = &f->cfg;
     const abc_t idle = { 0.5f, 0.5f, 0.5f };
 
+    /* ---- observer: needs the currents now and the voltage of the period that just ended ---- */
+    if (c->sensorless || c->obs_shadow) {
+        f->obs.dir = f->w_target < 0.0f ? -1.0f : 1.0f;
+        obs_update(&f->obs, in->ia, in->ib, f->v_hist[1].alpha, f->v_hist[1].beta);
+        f->w_lock += (c->ts / 0.02f) * (f->obs.w - f->w_lock);
+    }
+
     /* ---- speed loop (slow rate) ---- */
     if (++f->speed_cnt >= c->speed_div) {
         f->speed_cnt = 0;
-        speed_update(f, in->theta_m);
-        if (f->mode == FOC_MODE_SPEED) {
+        if (c->sensorless) f->w_m = f->obs.w_filt / c->pole_pairs;
+        else speed_update(f, in->theta_m);
+        if (f->mode == FOC_MODE_SPEED && (!c->sensorless || f->sl >= SL_MERGE)) {
             /* ramp generator: the reference moves toward the set-point at accel_max */
             float tw = c->ts * c->speed_div;
             float step = c->accel_max * tw;
@@ -81,16 +187,24 @@ abc_t foc_step(foc_t *f, const foc_inputs_t *in)
     }
 
     /* ---- current loop (PWM rate) ---- */
-    f->theta_e = wrap_2pi(c->pole_pairs * in->theta_m);
+    int open_loop = c->sensorless && f->mode == FOC_MODE_SPEED && f->sl < SL_MERGE;
+    f->i_ab = clarke2(in->ia, in->ib);
+    if (!c->sensorless)                    f->theta_e = wrap_2pi(c->pole_pairs * in->theta_m);
+    else if (f->mode == FOC_MODE_SPEED)    f->theta_e = sensorless_angle(f);
+    else                                   f->theta_e = obs_angle(&f->obs);
     float s = sinf(f->theta_e), co = cosf(f->theta_e);
-    f->i = park(clarke2(in->ia, in->ib), s, co);
+    f->i = park(f->i_ab, s, co);
 
     if (f->mode == FOC_MODE_OFF) {
         f->v.d = f->v.q = 0.0f;
+        f->v_hist[1] = f->v_hist[0];
+        f->v_hist[0].alpha = f->v_hist[0].beta = 0.0f;
         return idle;
     }
 
-    float we = c->pole_pairs * f->w_m;
+    /* electrical speed for decoupling and delay compensation: the I/f frequency while
+     * open-loop (the rotor follows it on average), otherwise the measured/estimated one */
+    float we = open_loop ? c->pole_pairs * f->w_ol : c->pole_pairs * f->w_m;
     float vmax = c->v_margin * SVPWM_VMAX(in->vdc);
 
     /* decoupling feed-forward: cancels the cross-coupling and back-EMF terms of the motor */
@@ -109,6 +223,8 @@ abc_t foc_step(foc_t *f, const foc_inputs_t *in)
     float sv = sinf(th_v), cv = cosf(th_v);
     ab_t v_ab = inv_park(f->v, sv, cv);
     abc_t d = svpwm(v_ab, in->vdc);
+    f->v_hist[1] = f->v_hist[0];         /* the observer needs the voltage actually applied */
+    f->v_hist[0] = v_ab;
 
     if (c->dt_comp > 0.0f) {
         /* Dead-time compensation: each leg loses sign(i) * td/T of duty, so add it

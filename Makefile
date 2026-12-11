@@ -6,7 +6,7 @@ CC       = gcc
 CFLAGS  ?= -std=c11 -O2 -Wall -Wextra
 INC      = -Isrc/plant -Isrc/control -Isrc/sim
 PLANT    = src/plant/pmsm.c src/plant/inverter.c src/plant/sensors.c
-CONTROL  = src/control/foc.c src/control/pi.c src/control/svpwm.c src/control/current_sense.c
+CONTROL  = src/control/foc.c src/control/pi.c src/control/svpwm.c src/control/current_sense.c src/control/observer.c
 BENCH    = src/sim/bench.c
 BUILD    = build
 
@@ -27,9 +27,12 @@ endif
 TEST_PLANT   = $(BUILD)/test_plant$(EXE)
 TEST_CONTROL = $(BUILD)/test_control$(EXE)
 TEST_SENSING = $(BUILD)/test_sensing$(EXE)
+TEST_SL      = $(BUILD)/test_sensorless$(EXE)
 SIM_VF       = $(BUILD)/sim_vf$(EXE)
 SIM_FOC      = $(BUILD)/sim_foc$(EXE)
 SIM_SENSING  = $(BUILD)/sim_sensing$(EXE)
+SIM_SL       = $(BUILD)/sim_sensorless$(EXE)
+SIM_OBS      = $(BUILD)/sim_observer$(EXE)
 
 all: test sim
 
@@ -49,6 +52,18 @@ $(SIM_SENSING): src/sim/sim_sensing.c $(CONTROL) $(BENCH) $(PLANT)
 	$(MKDIR)
 	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
 
+$(TEST_SL): tests/test_sensorless.c $(CONTROL) $(BENCH) $(PLANT)
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+$(SIM_SL): src/sim/sim_sensorless.c $(CONTROL) $(BENCH) $(PLANT)
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+$(SIM_OBS): src/sim/sim_observer.c $(CONTROL) $(BENCH) $(PLANT)
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
 $(SIM_VF): src/sim/sim_vf.c $(PLANT)
 	$(MKDIR)
 	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
@@ -57,15 +72,16 @@ $(SIM_FOC): src/sim/sim_foc.c $(CONTROL) $(BENCH) $(PLANT)
 	$(MKDIR)
 	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
 
-test: $(TEST_PLANT) $(TEST_CONTROL) $(TEST_SENSING)
+test: $(TEST_PLANT) $(TEST_CONTROL) $(TEST_SENSING) $(TEST_SL)
 	$(RUN)test_plant$(EXE)
 	$(RUN)test_control$(EXE)
 	$(RUN)test_sensing$(EXE)
+	$(RUN)test_sensorless$(EXE)
 
-sim: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING)
+sim: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS)
 
 # Runs the scenarios and draws the figures in docs/
-plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING)
+plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS)
 	$(RUN)sim_vf$(EXE) 750 > $(BUILD)/vf_750.csv
 	$(RUN)sim_vf$(EXE) 1500 > $(BUILD)/vf_1500.csv
 	$(RUN)sim_foc$(EXE) 1500 > $(BUILD)/foc_1500.csv
@@ -73,6 +89,9 @@ plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING)
 	$(PYTHON) tools/plot_foc.py $(BUILD)/vf_1500.csv $(BUILD)/foc_1500.csv docs/foc_vs_vf.png
 	$(RUN)sim_sensing$(EXE) 300 0.3 > $(BUILD)/sensing_300.csv
 	$(PYTHON) tools/plot_sensing.py $(BUILD)/sensing_300.csv docs/sensing_ripple.png
+	$(RUN)sim_sensorless$(EXE) 1500 0.2 0.6 typical > $(BUILD)/sensorless_1500.csv
+	$(RUN)sim_observer$(EXE) > $(BUILD)/observer_sweep.csv
+	$(PYTHON) tools/plot_sensorless.py $(BUILD)/sensorless_1500.csv $(BUILD)/observer_sweep.csv docs/sensorless.png
 
 clean:
 	$(RMDIR)
