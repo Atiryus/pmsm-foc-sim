@@ -32,6 +32,17 @@ void vfd_default_config(vfd_config_t *c)
     c->i_limit       = 6.2f;                   /* 1.5 x rated, peak */
     c->i_limit_kp    = 2.0f;
     c->i_limit_ki    = 100.0f;
+
+    c->ov_stall_on   = 0;
+    c->v_ov_stall    = 370.0f;
+    c->ov_kp         = 0.2f;
+    c->ov_ki         = 20.0f;
+
+    c->search_v      = 0.2f;
+    c->search_rate   = 200.0f;
+    c->search_settle = 0.1f;
+    c->search_lag    = 0.011f;
+    c->remag_time    = 0.2f;
 }
 
 void vfd_init(vfd_t *v, const vfd_config_t *c)
@@ -57,6 +68,43 @@ void vfd_init(vfd_t *v, const vfd_config_t *c)
     v->t_fast = 0.0f;
     v->v_limit = 0.0f;
     v->limiting = 0;
+    v->ov_limiting = 0;
+    v->mode = VFD_RUN;
+    v->t_mode = 0.0f;
+    v->v_scale = 1.0f;
+    v->f_last = 0.0f;
+}
+
+void vfd_off(vfd_t *v)
+{
+    v->f_last = v->f_out;
+    v->i_filt.d = v->i_filt.q = 0.0f;
+    v->psi_ab.alpha = v->psi_ab.beta = 0.0f;
+    v->i_ab_prev.alpha = v->i_ab_prev.beta = 0.0f;
+    v->v_ab.alpha = v->v_ab.beta = 0.0f;
+    v->v_ab_applied = v->v_ab;
+    v->v_dq.d = v->v_dq.q = 0.0f;
+    v->t_fast = v->t_est = 0.0f;
+    v->psi_est = v->psi_rated;
+    v->f_slip = 0.0f;
+    v->limiting = v->ov_limiting = 0;
+}
+
+void vfd_start(vfd_t *v, int search)
+{
+    v->t_mode = 0.0f;
+    if (search && fabsf(v->f_last) > 1.0f) {
+        v->mode = VFD_SEARCH;
+        v->f_out = v->f_ref = v->f_last;
+        v->srch_i = 0.0f;
+        v->srch_min = 1e9f;
+        v->srch_f = v->f_last;
+        v->v_scale = v->c.search_v;
+    } else {
+        v->mode = VFD_RUN;
+        v->f_out = v->f_ref = 0.0f;
+        v->v_scale = 1.0f;
+    }
 }
 
 void vfd_set_frequency(vfd_t *v, float f_hz)
@@ -112,22 +160,60 @@ abc_t vfd_step(vfd_t *v, float ia, float ib, float vdc)
         v->t_est += lpf_alpha(c->t_filter_hz, c->ts) * (v->t_fast - v->t_est);
     }
 
-    /* ---- current limit (stall prevention) ----
-     * Above the limit the ramp itself is moved toward the rotor speed, at a rate
-     * proportional to the excess current (integral action, no separate
-     * integrator to wind up), plus a proportional pull on the output. Toward
-     * the rotor means down while motoring, up while braking, read from the
-     * sign of the instantaneous torque estimate. */
+    v->t_mode += c->ts;
+
+    /* ---- speed search (flying start) ---- (see vfd.h) */
+    if (v->mode == VFD_SEARCH) {
+        float sref = (v->f_ref >= 0.0f) ? 1.0f : -1.0f;
+        /* air-gap power, with the voltage on q: v_q i_q - Rs |i|^2 */
+        float pag = v->v_dq.q * v->i_filt.q
+                  - c->rs_est * (v->i_filt.d * v->i_filt.d + v->i_filt.q * v->i_filt.q);
+        v->srch_i += lpf_alpha(100.0f, c->ts) * (pag * sref - v->srch_i);
+        int found = v->t_mode > c->search_settle && v->srch_i < 0.0f;
+        if (found || fabsf(v->f_ref) < 0.5f) {
+            /* the detection lags the scan by search_lag: add back what the
+             * scan covered meanwhile */
+            if (found) v->f_ref += sref * c->search_rate * c->search_lag;
+            v->mode = VFD_RUN;
+            v->t_mode = 0.0f;
+        } else if (v->t_mode > c->search_settle) {
+            v->f_ref -= sref * c->search_rate * c->ts;
+        }
+        v->f_out = v->f_ref;
+    }
+    if (v->mode == VFD_RUN && v->v_scale < 1.0f) {
+        v->v_scale += (1.0f - c->search_v) / c->remag_time * c->ts;
+        if (v->v_scale > 1.0f) v->v_scale = 1.0f;
+    }
+
+    /* ---- current limit (stall prevention) and OV stall ----
+     * Above the current limit the ramp itself is moved toward the rotor
+     * speed, at a rate proportional to the excess current (integral action,
+     * no separate integrator to wind up), plus a proportional pull on the
+     * output. Toward the rotor means down while motoring, up while braking,
+     * read from the sign of the instantaneous torque estimate.
+     * The OV stall does the same on the bus voltage while braking: the
+     * deceleration slows down so the motor sends back only as much energy
+     * as the motor and inverter losses can take. */
     float over = v->i_mag - c->i_limit;
     float dir = (v->t_fast * v->f_out >= 0.0f) ? 1.0f : -1.0f;   /* +1 motoring, -1 braking */
     float sref = (v->f_ref >= 0.0f) ? 1.0f : -1.0f;
-    v->limiting = c->i_limit_on && over > 0.0f;
+    float over_v = vdc - c->v_ov_stall;
+    v->limiting = c->i_limit_on && over > 0.0f && v->mode == VFD_RUN;
+    v->ov_limiting = c->ov_stall_on && over_v > 0.0f && dir < 0.0f && v->mode == VFD_RUN;
     float pull = 0.0f;
-    if (v->limiting) {
-        v->f_ref -= dir * sref * c->i_limit_ki * over * c->ts;
+    if (v->limiting || v->ov_limiting) {
+        if (v->limiting) {
+            v->f_ref -= dir * sref * c->i_limit_ki * over * c->ts;
+            pull += dir * sref * c->i_limit_kp * over;
+        }
+        if (v->ov_limiting) {
+            v->f_ref += sref * c->ov_ki * over_v * c->ts;
+            pull -= sref * c->ov_kp * over_v;
+        }
         if (v->f_ref * sref < 0.0f) v->f_ref = 0.0f;
-        pull = dir * sref * c->i_limit_kp * over;
-    } else {
+        if (fabsf(v->f_ref) > c->f_max) v->f_ref = sref * c->f_max;
+    } else if (v->mode == VFD_RUN) {
         /* ---- ramp ---- */
         float up = c->f_base / c->t_accel * c->ts, dn = c->f_base / c->t_decel * c->ts;
         float df = v->f_set - v->f_ref;
@@ -137,9 +223,9 @@ abc_t vfd_step(vfd_t *v, float ia, float ib, float vdc)
     }
 
     /* ---- slip compensation (held while limiting: it would add current) ---- */
-    if (!c->slip_comp || v->f_ref == 0.0f) {
+    if (!c->slip_comp || v->f_ref == 0.0f || v->mode != VFD_RUN) {
         v->f_slip = 0.0f;
-    } else if (!v->limiting) {
+    } else if (!v->limiting && !v->ov_limiting) {
         /* slip frequency ~ T / psi^2; the nameplate slip was measured at psi_nameplate */
         float sm = c->slip_max * c->slip_rated_hz;
         float k = v->psi_nameplate / v->psi_est;
@@ -147,11 +233,13 @@ abc_t vfd_step(vfd_t *v, float ia, float ib, float vdc)
     }
 
     v->f_out = clampf(v->f_ref + v->f_slip - pull, -c->f_max, c->f_max);
+    /* slip compensation and the pulls never reverse the output */
+    if (v->f_out * v->f_ref < 0.0f) v->f_out = 0.0f;
 
     /* ---- voltage ---- */
     float fa = fabsf(v->f_out);
     w = FOC_TWO_PI * v->f_out;
-    if (c->auto_boost) {
+    if (c->auto_boost && v->mode == VFD_RUN) {
         float emf = clampf(w * v->psi_rated, -c->v_base, c->v_base);
         /* Keep |v - Rs i| = w psi_rated with the voltage on the q axis:
          * (v_q - Rs i_q)^2 + (Rs i_d)^2 = emf^2. The reactive drop Rs i_d is at
@@ -168,6 +256,8 @@ abc_t vfd_step(vfd_t *v, float ia, float ib, float vdc)
         v->v_dq.q = vm * signf(v->f_out);
         if (v->f_out == 0.0f) v->v_dq.q = c->boost_v * signf(v->f_ref);
     }
+    v->v_dq.d *= v->v_scale;
+    v->v_dq.q *= v->v_scale;
     v->v_limit = SVPWM_VMAX(vdc);
     float vmag = sqrtf(v->v_dq.d * v->v_dq.d + v->v_dq.q * v->v_dq.q);
     if (vmag > v->v_limit) {

@@ -75,7 +75,23 @@ typedef struct {
     float i_limit;         /* current vector magnitude limit, peak [A]        */
     float i_limit_kp;      /* [Hz/A]                                          */
     float i_limit_ki;      /* [Hz/(A s)]                                      */
+
+    int   ov_stall_on;     /* 1: hold the deceleration on a high bus (step 6) */
+    float v_ov_stall;      /* bus voltage it starts at [V]                    */
+    float ov_kp;           /* [Hz/V]                                          */
+    float ov_ki;           /* [Hz/(V s)]                                      */
+
+    float search_v;        /* speed search: voltage, fraction of V/f          */
+    float search_rate;     /* speed search: scan rate [Hz/s]                  */
+    float search_settle;   /* speed search: hold at the start frequency [s]   */
+    float search_lag;      /* speed search: detection delay, measured [s]     */
+    float remag_time;      /* after the search: voltage ramp back to V/f [s]  */
 } vfd_config_t;
+
+typedef enum {
+    VFD_RUN = 0,           /* normal V/f operation                            */
+    VFD_SEARCH             /* speed search: scanning down at reduced voltage  */
+} vfd_mode_t;
 
 typedef struct {
     vfd_config_t c;
@@ -100,6 +116,12 @@ typedef struct {
     ab_t  v_ab;
     float v_limit;         /* SVPWM limit this period                         */
     int   limiting;        /* 1 while the current limit is active             */
+    int   ov_limiting;     /* 1 while the OV stall holds the deceleration     */
+    vfd_mode_t mode;
+    float t_mode;          /* time in the current mode [s]                    */
+    float v_scale;         /* voltage factor: 1, or less while searching      */
+    float f_last;          /* output frequency when the gates went off [Hz]   */
+    float srch_i, srch_min, srch_f;   /* speed search: filtered |i|, its minimum, f there */
 } vfd_t;
 
 void  vfd_default_config(vfd_config_t *c);
@@ -109,5 +131,25 @@ void  vfd_set_frequency(vfd_t *v, float f_hz);
 /* One PWM period: measured phase currents a, b [A] and bus voltage [V] in,
  * duties for the next period out. */
 abc_t vfd_step(vfd_t *v, float ia, float ib, float vdc);
+
+/* Gates went off (stop or trip): clear the filters and the flux observer,
+ * remember the output frequency for a speed search. */
+void  vfd_off(vfd_t *v);
+
+/* Gates back on. search = 0: start from 0 Hz. search = 1: speed search
+ * (flying start) from the last output frequency: hold it for search_settle
+ * at reduced voltage (the switch-on transient dies out, the motor
+ * magnetises), then scan down until the air-gap power, v_q i_q - Rs |i|^2,
+ * turns negative: the output has just passed below the rotor. The detection
+ * comes 11 ms late (current filter, power filter and the rotor flux lag; it
+ * was the same 11-12 ms at 200 and 400 Hz/s, for every load tried), so the
+ * frequency the scan covered in that time is added back. Then rebuild
+ * the voltage over remag_time and carry on from that frequency.
+ * Two simpler criteria failed: the sign of the active current (the copper
+ * losses keep it positive well below the rotor frequency at a fifth of the
+ * voltage) and the current minimum (too flat beyond a few hertz of slip and
+ * lost in the switch-on transient). Scanning without the initial hold locked
+ * up to 9 Hz too high, on that transient.                                  */
+void  vfd_start(vfd_t *v, int search);
 
 #endif /* VFD_H */

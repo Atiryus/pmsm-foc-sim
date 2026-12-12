@@ -43,13 +43,25 @@ typedef struct {
     im_state_t     x;
     im_mech_mode_t mech;
     double         t_load;     /* load torque [N m], opposes rotation   */
+    int            open;       /* 1: inverter gates off, stator open    */
 } im_t;
 
 void   im_default_params(im_params_t *p);
 void   im_init(im_t *m, const im_params_t *p);
 
-/* Advance by dt [s] with the phase-to-neutral voltages held constant. */
+/* Advance by dt [s] with the phase-to-neutral voltages held constant.
+ *
+ * With m->open set (inverter gates off) the voltages are ignored and the
+ * stator current is zero: the stator flux follows the rotor flux,
+ * psi_s = (Lm / Lr) psi_r, and the rotor flux decays with Tr = Lr / Rr while
+ * it turns with the rotor. Switching off with current flowing would send that
+ * current through the diodes into the bus; the energy (0.5 L i^2, under 0.1 J
+ * here) is neglected and the current drops to zero at once. Back-EMF never
+ * reaches the bus voltage in this motor, so the diodes stay off after that. */
 void   im_step(im_t *m, const double v_abc[3], double dt);
+
+/* Stator back-EMF magnitude while open, |dpsi_s/dt| [V peak]. */
+double im_open_emf(const im_t *m);
 
 void   im_currents_ab(const im_t *m, double *isa, double *isb, double *ira, double *irb);
 void   im_phase_currents(const im_t *m, double i_abc[3]);

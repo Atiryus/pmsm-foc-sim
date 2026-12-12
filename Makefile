@@ -8,7 +8,8 @@ INC      = -Isrc/plant -Isrc/control -Isrc/sim
 PLANT    = src/plant/pmsm.c src/plant/inverter.c src/plant/sensors.c
 CONTROL  = src/control/foc.c src/control/pi.c src/control/svpwm.c src/control/current_sense.c src/control/observer.c
 BENCH    = src/sim/bench.c
-IM       = src/plant/induction.c src/plant/inverter.c src/control/vfd.c src/control/svpwm.c src/sim/im_bench.c
+IM       = src/plant/induction.c src/plant/inverter.c src/plant/dcbus.c src/control/vfd.c \
+           src/control/protect.c src/control/svpwm.c src/sim/im_bench.c
 BUILD    = build
 
 ifeq ($(OS),Windows_NT)
@@ -37,6 +38,8 @@ SIM_OBS      = $(BUILD)/sim_observer$(EXE)
 TEST_IM      = $(BUILD)/test_induction$(EXE)
 TEST_VFD     = $(BUILD)/test_vfd$(EXE)
 SIM_VFD      = $(BUILD)/sim_vfd$(EXE)
+TEST_PROT    = $(BUILD)/test_protect$(EXE)
+SIM_PROT     = $(BUILD)/sim_protect$(EXE)
 
 all: test sim
 
@@ -88,18 +91,27 @@ $(SIM_VFD): src/sim/sim_vfd.c $(IM)
 	$(MKDIR)
 	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
 
-test: $(TEST_PLANT) $(TEST_CONTROL) $(TEST_SENSING) $(TEST_SL) $(TEST_IM) $(TEST_VFD)
+$(TEST_PROT): tests/test_protect.c $(IM)
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+$(SIM_PROT): src/sim/sim_protect.c $(IM)
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+test: $(TEST_PLANT) $(TEST_CONTROL) $(TEST_SENSING) $(TEST_SL) $(TEST_IM) $(TEST_VFD) $(TEST_PROT)
 	$(RUN)test_plant$(EXE)
 	$(RUN)test_control$(EXE)
 	$(RUN)test_sensing$(EXE)
 	$(RUN)test_sensorless$(EXE)
 	$(RUN)test_induction$(EXE)
 	$(RUN)test_vfd$(EXE)
+	$(RUN)test_protect$(EXE)
 
-sim: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS) $(SIM_VFD)
+sim: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS) $(SIM_VFD) $(SIM_PROT)
 
 # Runs the scenarios and draws the figures in docs/
-plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS) $(SIM_VFD)
+plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS) $(SIM_VFD) $(SIM_PROT)
 	$(RUN)sim_vf$(EXE) 750 > $(BUILD)/vf_750.csv
 	$(RUN)sim_vf$(EXE) 1500 > $(BUILD)/vf_1500.csv
 	$(RUN)sim_foc$(EXE) 1500 > $(BUILD)/foc_1500.csv
@@ -119,6 +131,12 @@ plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS) $(SIM_VFD)
 	$(RUN)sim_vfd$(EXE) 50 0.1 3 0 auto+slip 1 > $(BUILD)/fast_auto+slip.csv
 	$(RUN)sim_vfd$(EXE) 50 0.1 3 0 auto+slip+limit 1 > $(BUILD)/fast_auto+slip+limit.csv
 	$(PYTHON) tools/plot_vfd.py $(BUILD) docs/vfd.png
+	$(RUN)sim_protect$(EXE) decel none > $(BUILD)/decel_none.csv
+	$(RUN)sim_protect$(EXE) decel ovstall > $(BUILD)/decel_ovstall.csv
+	$(RUN)sim_protect$(EXE) decel brake > $(BUILD)/decel_brake.csv
+	$(RUN)sim_protect$(EXE) dip search > $(BUILD)/dip_search.csv
+	$(RUN)sim_protect$(EXE) dip nosearch > $(BUILD)/dip_nosearch.csv
+	$(PYTHON) tools/plot_protect.py $(BUILD) docs/protect.png
 
 clean:
 	$(RMDIR)

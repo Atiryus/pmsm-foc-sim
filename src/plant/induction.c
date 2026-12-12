@@ -25,6 +25,7 @@ void im_init(im_t *m, const im_params_t *p)
     m->x.wm = m->x.thm = 0.0;
     m->mech = IM_MECH_FREE;
     m->t_load = 0.0;
+    m->open = 0;
 }
 
 static void clarke(const double abc[3], double *al, double *be)
@@ -75,8 +76,44 @@ static void deriv(const im_t *m, const double x[6], double v_al, double v_be, do
     dx[5] = x[4];
 }
 
+/* Open stator: only the rotor flux and the mechanics evolve. */
+static void deriv_open(const im_t *m, const double x[6], double dx[6])
+{
+    const im_params_t *p = &m->p;
+    double lr = p->llr + p->lm, we = p->pole_pairs * x[4];
+    dx[0] = dx[1] = 0.0;
+    dx[2] = -p->rr / lr * x[2] - we * x[3];
+    dx[3] = -p->rr / lr * x[3] + we * x[2];
+    if (m->mech == IM_MECH_FIXED) dx[4] = 0.0;
+    else if (x[4] == 0.0) dx[4] = 0.0;
+    else dx[4] = (-p->b * x[4] - load_torque(m, x[4])) / p->j;
+    dx[5] = x[4];
+}
+
 void im_step(im_t *m, const double v_abc[3], double dt)
 {
+    if (m->open) {
+        double x[6] = { 0, 0, m->x.pra, m->x.prb, m->x.wm, m->x.thm };
+        double k1[6], k2[6], k3[6], k4[6], xt[6];
+        int n;
+        deriv_open(m, x, k1);
+        for (n = 0; n < 6; n++) xt[n] = x[n] + 0.5 * dt * k1[n];
+        deriv_open(m, xt, k2);
+        for (n = 0; n < 6; n++) xt[n] = x[n] + 0.5 * dt * k2[n];
+        deriv_open(m, xt, k3);
+        for (n = 0; n < 6; n++) xt[n] = x[n] + dt * k3[n];
+        deriv_open(m, xt, k4);
+        for (n = 0; n < 6; n++) x[n] += dt / 6.0 * (k1[n] + 2 * k2[n] + 2 * k3[n] + k4[n]);
+        if (m->x.wm * x[4] < 0.0) x[4] = 0.0;      /* coasting stops, it does not reverse */
+        double kr = m->p.lm / (m->p.llr + m->p.lm);
+        m->x.pra = x[2]; m->x.prb = x[3];
+        m->x.psa = kr * x[2]; m->x.psb = kr * x[3];  /* i_s = 0 */
+        m->x.wm = x[4];
+        m->x.thm = fmod(x[5], TWO_PI);
+        if (m->x.thm < 0) m->x.thm += TWO_PI;
+        return;
+    }
+
     double v_al, v_be;
     double x[6] = { m->x.psa, m->x.psb, m->x.pra, m->x.prb, m->x.wm, m->x.thm };
     double k1[6], k2[6], k3[6], k4[6], xt[6];
@@ -101,6 +138,13 @@ void im_step(im_t *m, const double v_abc[3], double dt)
     m->x.wm = x[4];
     m->x.thm = fmod(x[5], TWO_PI);
     if (m->x.thm < 0) m->x.thm += TWO_PI;
+}
+
+double im_open_emf(const im_t *m)
+{
+    double lr = m->p.llr + m->p.lm, kr = m->p.lm / lr, we = m->p.pole_pairs * m->x.wm;
+    /* dpsi_r/dt = (-Rr/Lr + j we) psi_r, and psi_s = kr psi_r */
+    return kr * hypot(m->p.rr / lr, we) * hypot(m->x.pra, m->x.prb);
 }
 
 void im_currents_ab(const im_t *m, double *isa, double *isb, double *ira, double *irb)

@@ -11,9 +11,9 @@ controllers ported to JavaScript, running in the browser. Switch between V/f,
 encoder FOC and sensorless FOC, change speed, load and sensor imperfections, and
 watch the rotor and the current vector.
 
-> Work in progress. Steps 1-5 (motor/inverter model, V/f baseline, sensored FOC,
-> realistic sensing, sensorless FOC, induction motor with a classic V/f drive)
-> are done; protections follow.
+> Steps 1-6 are done: motor/inverter model, V/f baseline, sensored FOC,
+> realistic sensing, sensorless FOC, an induction motor with a classic V/f
+> drive, and that drive's DC link, protections and fault handling.
 
 ## Motor
 
@@ -295,6 +295,118 @@ instead of 8.1 A.
 - Sensing is ideal and the inverter has no dead-time here. Step 3 showed what
   real sensing adds.
 
+## Step 6: DC link, protections and fault handling
+
+A drive spends most of its firmware not on control but on staying alive. This
+step gives the V/f drive of step 5 a real DC link and the protections a
+general-purpose VFD has, then breaks things on purpose.
+
+### DC link and gates off (`src/plant/dcbus.c`, `src/plant/induction.c`)
+
+The bus is now a 680 µF capacitor fed from the rectified mains (310 V behind
+1 Ω and a diode), with a 150 Ω brake resistor behind a chopper switch. The diode
+is the point: energy the motor sends back while braking cannot return to the
+mains, so it charges the capacitor. Between 310 V and the 400 V trip level the
+capacitor holds only 22 J. A stop from 1500 rpm with a flywheel load (4 × the
+inertia) releases 247 J.
+
+The inverter current into the bus is Σ duty·i, which equals the AC power to
+10⁻¹³ W. The mains energy equals the stored, inverter and brake energy within
+0.5 J out of 379 J. With the gates blocked the motor's stator is open: no
+current flows, the rotor flux decays with Tr = 90 ms, and the rotor coasts.
+
+### Protections (`src/control/protect.c`)
+
+| | Trip level | After the trip |
+|---|---|---|
+| **OC** over-current | 10.4 A peak (2.5 × rated) | restart, up to 3 times |
+| **OV** over-voltage | 400 V | lockout |
+| **UV** under-voltage | 200 V while running | restart once the bus is back above 270 V |
+| **OL** motor overload, I²t | thermal image, τ = 77 s: 110 % forever, 150 % for 59 s | lockout |
+
+A fault blocks the gates in the period it is seen and latches. OC and UV restart
+on their own after 0.1 s, at most three times; ten seconds without a fault
+clears the count. Running out of retries, or an OV or OL fault, locks the drive
+until it is reset. The tests check the state machine, the chopper's 370/380 V
+hysteresis, and the I²t trip times against the closed form: 59.4 s at 150 % and
+27.7 s at 200 %, both within 0.5 %, and no trip after 10 minutes at 105 %.
+
+Two functions in the V/f controller act before a trip:
+
+- **OV stall:** above 370 V while braking, the deceleration is held back so
+  the motor returns only what the losses can absorb. It works like the current
+  limit, but on the bus voltage.
+- **Speed search (flying start):** restarts onto a motor that is still turning.
+
+![Protections: braking stop and mains dip](docs/protect.png)
+
+**Braking (left).** A 1 s stop from 1500 rpm with 4 × inertia:
+
+- With no OV handling, the bus reaches 400 V 73 ms into the stop. The drive
+  trips and the motor coasts.
+- The OV stall keeps the bus at 370–386 V and never trips, but the stop takes
+  6.2 s.
+- The brake chopper holds the bus at 380 V and stops the motor in 1.6 s. 167 J
+  of the 247 J ends up in the resistor; the motor's own losses take the rest.
+
+**Mains dip (right).** At 40 Hz with 0.5 N·m, the mains drops out for 0.3 s.
+The capacitor carries the motor for 195 ms, then the drive trips on UV. A 0.1 s
+dip rides through with no trip.
+
+- **Restart from 0 Hz** puts a standstill frequency on a motor still turning at
+  about 1070 rpm. The current hits the OC level within milliseconds, three
+  times. After the third retry the drive locks out and the motor stops.
+- **Restart with a speed search** finds the rotor, then rebuilds the voltage
+  and carries on. It caught the rotor 0.01 Hz off, with at most 4.6 A, and the
+  motor was back at 1200 rpm 0.26 s after the mains returned. Over loads of
+  0.3–1 N·m and dips of 0.3–0.4 s, the worst catch was 0.26 Hz off.
+
+The search works in four steps:
+
+1. Hold the last output frequency for 0.1 s at a fifth of the V/f voltage.
+2. Scan down at 200 Hz/s.
+3. Stop where the air-gap power, v_q·i_q − Rs·|i|², turns negative. At that
+   point the output has just passed below the rotor frequency.
+4. Add back the 11 ms detection delay (2.2 Hz at this scan rate).
+
+**Load jam.** At 25 Hz the load jumps from 2 to 20 N·m:
+
+- Without the current limit, OC trips 16 ms later. Three restarts trip again,
+  then the drive locks out.
+- With the current limit there is no trip. The current peaks at 10.1 A, just
+  under the 10.4 A OC level, and the motor stalls at the limit. At that 150 %
+  current the I²t protection would trip after about a minute.
+
+**Overload.** 1.5 × rated torque at 25 Hz draws 1.34 × rated current.
+`sim_protect ol` trips on OL 85.7 s after the load goes on; the closed form
+gives 86.0 s.
+
+### What did not work first (speed search)
+
+- **Sign of the active current:** at a fifth of the voltage the copper losses
+  keep it positive well below the rotor frequency, so it never flipped.
+  Subtracting Rs·|i|² gives the air-gap power, which does flip.
+- **Minimum of the current:** too flat beyond a few hertz of slip. The
+  switch-on transient also hid it.
+- **No initial hold:** the switch-on transient made the drive lock up to 9 Hz
+  too high. Holding 0.1 s at the start frequency fixed it.
+- **No delay compensation:** the scan locked 2.2 Hz low. Measured at 200 and
+  400 Hz/s and at several loads, the delay was 11–12 ms every time, so it is now
+  a fixed correction.
+
+### Limits
+
+- The bus is the mean of a single-phase rectifier: no 100 Hz ripple, no
+  inrush or pre-charge (it starts charged), and no resistor heating.
+- OC acts on the sample of each 100 µs period. A real comparator blocks within
+  a microsecond or two.
+- Not covered: earth fault, output phase loss, and kinetic buffering. Kinetic
+  buffering would brake the motor slightly during a dip to keep the bus up and
+  ride through without a trip.
+- Step 5's results are unchanged. Without `im_bench_enable_protection()` the
+  bench is still the stiff 310 V bus, and `test_vfd` prints exactly what it
+  did before.
+
 ## Browser simulator
 
 `docs/index.html` and `docs/sim.js` are served by GitHub Pages at
@@ -338,6 +450,11 @@ same instant and agrees within 0.6 rpm (the C controller is float, the port doub
 - **V/f drive tests** (`tests/test_vfd.c`): stall without boost, constant stator flux
   with automatic boost, set speed and torque estimate with slip compensation (both
   directions), current peaks under the limit for fast ramps and a fast deceleration.
+- **Protection tests** (`tests/test_protect.c`): DC/AC power identity of the
+  inverter, the fault state machine (retries, lockout, reset, retry window), chopper
+  hysteresis, I²t trip times, DC-link energy balance, the braking stop with and
+  without OV stall and chopper, a load jam with and without the current limit, and
+  mains dips with and without a speed search.
 
 ## Build and run
 
@@ -355,4 +472,5 @@ mingw32-make plots    # runs the scenarios and redraws the figures in docs/
 3. Realistic sensing: ADC quantisation, offset and noise, inverter dead-time - **done**
 4. Sensorless: sliding-mode observer + PLL, alignment, I/f start-up and hand-over - **done**
 5. Induction motor and classic VFD: V/f with boost and slip compensation, current limit - **done**
-6. Protection: over-current and over-voltage trips, fault handling
+6. Protection: DC link, over-current, over/under-voltage and I²t trips, OV stall,
+   brake chopper, fault latch with auto-restart and speed search - **done**
