@@ -8,6 +8,7 @@ INC      = -Isrc/plant -Isrc/control -Isrc/sim
 PLANT    = src/plant/pmsm.c src/plant/inverter.c src/plant/sensors.c
 CONTROL  = src/control/foc.c src/control/pi.c src/control/svpwm.c src/control/current_sense.c src/control/observer.c
 BENCH    = src/sim/bench.c
+IM       = src/plant/induction.c src/plant/inverter.c src/control/vfd.c src/control/svpwm.c src/sim/im_bench.c
 BUILD    = build
 
 ifeq ($(OS),Windows_NT)
@@ -33,6 +34,9 @@ SIM_FOC      = $(BUILD)/sim_foc$(EXE)
 SIM_SENSING  = $(BUILD)/sim_sensing$(EXE)
 SIM_SL       = $(BUILD)/sim_sensorless$(EXE)
 SIM_OBS      = $(BUILD)/sim_observer$(EXE)
+TEST_IM      = $(BUILD)/test_induction$(EXE)
+TEST_VFD     = $(BUILD)/test_vfd$(EXE)
+SIM_VFD      = $(BUILD)/sim_vfd$(EXE)
 
 all: test sim
 
@@ -72,16 +76,30 @@ $(SIM_FOC): src/sim/sim_foc.c $(CONTROL) $(BENCH) $(PLANT)
 	$(MKDIR)
 	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
 
-test: $(TEST_PLANT) $(TEST_CONTROL) $(TEST_SENSING) $(TEST_SL)
+$(TEST_IM): tests/test_induction.c src/plant/induction.c
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+$(TEST_VFD): tests/test_vfd.c $(IM)
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+$(SIM_VFD): src/sim/sim_vfd.c $(IM)
+	$(MKDIR)
+	$(CC) $(CFLAGS) $(INC) $^ -lm -o $@
+
+test: $(TEST_PLANT) $(TEST_CONTROL) $(TEST_SENSING) $(TEST_SL) $(TEST_IM) $(TEST_VFD)
 	$(RUN)test_plant$(EXE)
 	$(RUN)test_control$(EXE)
 	$(RUN)test_sensing$(EXE)
 	$(RUN)test_sensorless$(EXE)
+	$(RUN)test_induction$(EXE)
+	$(RUN)test_vfd$(EXE)
 
-sim: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS)
+sim: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS) $(SIM_VFD)
 
 # Runs the scenarios and draws the figures in docs/
-plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS)
+plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS) $(SIM_VFD)
 	$(RUN)sim_vf$(EXE) 750 > $(BUILD)/vf_750.csv
 	$(RUN)sim_vf$(EXE) 1500 > $(BUILD)/vf_1500.csv
 	$(RUN)sim_foc$(EXE) 1500 > $(BUILD)/foc_1500.csv
@@ -92,6 +110,15 @@ plots: $(SIM_VF) $(SIM_FOC) $(SIM_SENSING) $(SIM_SL) $(SIM_OBS)
 	$(RUN)sim_sensorless$(EXE) 1500 0.2 0.6 typical > $(BUILD)/sensorless_1500.csv
 	$(RUN)sim_observer$(EXE) > $(BUILD)/observer_sweep.csv
 	$(PYTHON) tools/plot_sensorless.py $(BUILD)/sensorless_1500.csv $(BUILD)/observer_sweep.csv docs/sensorless.png
+	$(RUN)sim_vfd$(EXE) 5 1 5.03 1.5 plain > $(BUILD)/lo_plain.csv
+	$(RUN)sim_vfd$(EXE) 5 1 5.03 1.5 boost12 > $(BUILD)/lo_boost12.csv
+	$(RUN)sim_vfd$(EXE) 5 1 5.03 1.5 auto > $(BUILD)/lo_auto.csv
+	$(RUN)sim_vfd$(EXE) 5 1 5.03 1.5 auto+slip > $(BUILD)/lo_auto+slip.csv
+	$(RUN)sim_vfd$(EXE) 25 1 5.03 1.5 auto > $(BUILD)/mid_auto.csv
+	$(RUN)sim_vfd$(EXE) 25 1 5.03 1.5 auto+slip > $(BUILD)/mid_auto+slip.csv
+	$(RUN)sim_vfd$(EXE) 50 0.1 3 0 auto+slip 1 > $(BUILD)/fast_auto+slip.csv
+	$(RUN)sim_vfd$(EXE) 50 0.1 3 0 auto+slip+limit 1 > $(BUILD)/fast_auto+slip+limit.csv
+	$(PYTHON) tools/plot_vfd.py $(BUILD) docs/vfd.png
 
 clean:
 	$(RMDIR)

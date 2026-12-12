@@ -1,7 +1,8 @@
 # PMSM Field-Oriented Control Simulation
 
 A PC simulation, in C, of a three-phase PMSM drive: motor and inverter model,
-field-oriented current control, and sensorless speed estimation. The control
+field-oriented current control, and sensorless speed estimation. A second part
+drives an induction motor the classic way, with a V/f inverter. The control
 code is written the way it would run in a 10 kHz PWM interrupt on an MCU, so it
 can later move to real hardware.
 
@@ -10,9 +11,9 @@ controllers ported to JavaScript, running in the browser. Switch between V/f,
 encoder FOC and sensorless FOC, change speed, load and sensor imperfections, and
 watch the rotor and the current vector.
 
-> Work in progress. Steps 1-4 (motor/inverter model, V/f baseline, sensored FOC,
-> realistic sensing, sensorless FOC) are done; an induction-motor VFD and
-> protections follow.
+> Work in progress. Steps 1-5 (motor/inverter model, V/f baseline, sensored FOC,
+> realistic sensing, sensorless FOC, induction motor with a classic V/f drive)
+> are done; protections follow.
 
 ## Motor
 
@@ -204,6 +205,96 @@ The speed loop runs at 20 Hz here (40 Hz with the encoder), well inside the PLL.
 At 1500 rpm with typical sensors the speed holds within ±3 rpm, and a 0.2 → 0.6
 N·m load step dips it by 293 rpm, recovering in about 0.1 s.
 
+## Step 5: induction motor and a classic V/f drive
+
+Most of the drives in a factory still run induction motors with no speed sensor
+and no field orientation: the drive sets a frequency and a voltage and the motor
+follows with some slip. This step builds that drive and measures what each of its
+standard features is for.
+
+### Motor (`src/plant/induction.c`)
+
+A representative 0.75 kW, 4-pole, 230 V / 50 Hz cage motor, the kind a
+single-phase-input VFD runs (`src/plant/induction_params.h`). The model uses
+stator and rotor flux linkages in the stationary frame as states (no matrix
+inversion inside RK4) and has the same interface as the PMSM: phase voltages in,
+phase currents out. Its nameplate follows from the parameters: 1424 rpm,
+5.03 N·m, 2.94 A rms, cos φ 0.74, breakdown torque 2.4 × rated.
+
+`tests/test_induction.c` checks it against the per-phase equivalent circuit
+(torque and current at rated, breakdown, locked-rotor and generating slip, all
+within 10⁻⁵), against an energy balance over a direct-on-line start (input =
+copper losses + friction + load work + stored energy, within 2·10⁻⁶), and
+against DC magnetisation (flux Lm·V/Rs, no torque). Started direct on line it
+draws 21 A peak, 5.2 × rated.
+
+The bus is the same 310 V. SVPWM gives at most 179 V peak per phase, 5 % short
+of the 188 V the motor's 230 V rating needs, so near 50 Hz the drive runs
+slightly under-fluxed. Real 230 V single-phase drives have the same limit.
+
+### Drive (`src/control/vfd.c`)
+
+Ramp → V/f curve → voltage vector → SVPWM, once per PWM period, from the two
+phase currents and the bus voltage. Each feature can be switched on alone:
+
+- **Manual boost**: a fixed extra voltage at low frequency for the Rs drop.
+- **Automatic boost**: sets the voltage so that the stator flux stays at its
+  rated value, |v − Rs·i| = ω·ψ_rated, using the measured current.
+- **Slip compensation**: estimates the torque as 1.5·p·ψs × i, with ψs from a
+  voltage-model observer (leaky integrator with its gain and phase error put
+  back), and adds the slip that torque needs, scaled by 1/ψ².
+- **Current limit**: above 1.5 × rated current, holds the ramp and moves the
+  frequency back toward the rotor, down when motoring and up when braking.
+
+![V/f drive: boost, slip compensation, current limit](docs/vfd.png)
+
+**Low speed (left).** At 5 Hz a plain V/f curve gives too little voltage: the
+equivalent circuit allows at most 2.45 N·m there, so the motor stalls under its
+5.03 N·m rated load. A 12 V manual boost carries the load at 92 rpm, but it
+is there at no load too, where it pushes the magnetising current from 2.54 A to
+3.71 A. Automatic boost keeps the stator flux at 0.598 Wb (within 1 %) from 2 to
+40 Hz, loaded or not, so the no-load current is 2.54 A at every frequency. Speed
+still sags by the slip; with slip compensation as well, the motor holds 150 rpm.
+
+**Slip (middle).** At 25 Hz the rated load costs 69 rpm of slip. Slip
+compensation brings the motor back to 750.6 rpm. From 2 to 40 Hz, in both
+directions, it holds the set speed within 1 rpm at rated load, and the torque
+estimate matches the motor within 0.1 %. The nameplate slip was measured at
+0.569 Wb, lower than the 0.598 Wb of the V/f ratio because of the Rs drop; the
+drive works this out from the nameplate current and cos φ. Without that
+correction the slip was over-compensated by 8 rpm at 10 Hz.
+
+**Current limit (right).** A 0.1 s ramp to 50 Hz is about ten times too fast
+for this inertia. Without a limit the current peaks at 20 A. With it the peak
+is 9.2 A (1.5 × the limit) and the motor reaches 1500 rpm in about 0.32 s
+instead of 0.11 s. With a 0.3 s ramp the peak is 1.2 × the limit; on plain V/f,
+1.1 ×. Braking from 50 to 10 Hz in 0.1 s, the limit holds the peak at 6.6 A
+instead of 8.1 A.
+
+### What did not work first
+
+- **Boost from the full current vector** (v = Rs·i + jω·ψ): looks exact, but in
+  the rotating frame it leaves the stator flux undamped, and the motor oscillated
+  at 5 Hz even with no load. Adding Rs·i_active to the V/f voltage was stable but
+  over-fluxed the motor: 2.3 × rated flux at 1 Hz.
+- **A 10 Hz filter on the boost current**: enough lag to leave the speed ringing
+  for about a second after a load step at 17–25 Hz. At 200 Hz the ringing is gone.
+- **Current-limit direction**: a slow torque estimate, and then the ramp
+  direction, both pulled the frequency the wrong way at some point (below the
+  rotor, so the motor braked and the current rose further). An instantaneous
+  torque estimate from the flux observer fixed it.
+
+### Limits
+
+- Rated torque is held from 2 Hz up (1:25 speed range). Below 1.5 Hz the flux
+  observer is not trusted and the torque estimate is held. With rated load at
+  1 Hz the motor stalls.
+- With fast ramps under the current limit the current oscillates around the
+  limit for about 0.2 s, and the peak still reaches 1.5 × the limit. A hardware
+  over-current trip (step 6) has to cover that.
+- Sensing is ideal and the inverter has no dead-time here. Step 3 showed what
+  real sensing adds.
+
 ## Browser simulator
 
 `docs/index.html` and `docs/sim.js` are served by GitHub Pages at
@@ -220,6 +311,7 @@ node tools/check_web.js build/foc_1500.csv build/sensorless_ideal.csv
 Encoder FOC agrees within 0.01 rpm; the sensorless start switches over at the
 same instant and agrees within 0.6 rpm (the C controller is float, the port double).
 
+## Code and tests
 
 - **Motor** (`src/plant/pmsm.c`): dq-frame equations integrated with fixed-step RK4
   in double precision; phase voltages in, phase currents out.
@@ -241,6 +333,11 @@ same instant and agrees within 0.6 rpm (the C controller is float, the port doub
   starts from 12 rotor angles, staying in I/f below the handover speed, stop
   and restart, no current for a zero set-point at rest, and the stalled-start and
   running-stall faults.
+- **Induction motor tests** (`tests/test_induction.c`): equivalent circuit at four
+  slips, nameplate, energy balance over a direct-on-line start, DC magnetisation.
+- **V/f drive tests** (`tests/test_vfd.c`): stall without boost, constant stator flux
+  with automatic boost, set speed and torque estimate with slip compensation (both
+  directions), current peaks under the limit for fast ramps and a fast deceleration.
 
 ## Build and run
 
@@ -257,5 +354,5 @@ mingw32-make plots    # runs the scenarios and redraws the figures in docs/
 2. Sensored FOC: Clarke/Park, dq current PI loops, SVPWM, speed loop - **done**
 3. Realistic sensing: ADC quantisation, offset and noise, inverter dead-time - **done**
 4. Sensorless: sliding-mode observer + PLL, alignment, I/f start-up and hand-over - **done**
-5. Induction motor and classic VFD: V/f with boost and slip compensation, current limit
+5. Induction motor and classic VFD: V/f with boost and slip compensation, current limit - **done**
 6. Protection: over-current and over-voltage trips, fault handling
