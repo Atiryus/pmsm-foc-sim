@@ -52,7 +52,8 @@ typedef enum {
     SL_ALIGN = 0,                /* current vector ramped up at a fixed angle: rotor lines up */
     SL_IF,                       /* open-loop: current vector rotated at a ramped frequency */
     SL_MERGE,                    /* observer angle + speed loop, I/f's d current ramps out  */
-    SL_CLOSED                    /* observer angle and speed, speed loop closed             */
+    SL_CLOSED,                   /* observer angle and speed, speed loop closed             */
+    SL_STOP                      /* set-point below the observer's range: PWM off, coasting */
 } sl_state_t;
 
 typedef struct {
@@ -89,6 +90,10 @@ typedef struct {
     ab_t  i_ab;                  /* measured current, alpha/beta                  */
     float lock_t;                /* how long the observer has agreed with I/f [s] */
     float w_lock;                /* observer speed through a 20 ms filter, for the lock check */
+    float emf;                   /* observer back-EMF magnitude, 20 ms filter [V] */
+    float if_hold_t;             /* time I/f has run at the handover speed without a lock [s] */
+    float stall_t;               /* time the back-EMF has been too small for the speed [s] */
+    int   fault;                 /* start failed or rotor stalled; cleared by a set-point below w_min */
     ab_t  v_hist[2];             /* alpha/beta commands of the last two periods   */
 } foc_t;
 

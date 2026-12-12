@@ -197,12 +197,12 @@ static void test_initial_angles(void)
 /* Below the handover speed the observer is not trusted: the drive stays in I/f. */
 static void test_below_handover(void)
 {
-    printf("Target below handover (150 rpm):\n");
+    printf("Target below handover (200 rpm):\n");
     foc_config_t cfg; bench_default_config(&cfg);
     cfg.sensorless = 1;
     bench_t b; bench_init(&b, &cfg);
     foc_set_mode(&b.foc, FOC_MODE_SPEED);
-    b.foc.w_target = (float)RPM(150);
+    b.foc.w_target = (float)RPM(200);
     b.m.t_load = 0.2;
     double wsum = 0; int n = 0;
     for (long k = 0; k < (long)(1.0 * BENCH_F_PWM); k++) {
@@ -210,7 +210,114 @@ static void test_below_handover(void)
         if (b.t >= 0.6) { wsum += b.m.x.wm; n++; }
     }
     check_range("state stays I/f (1)", b.foc.sl, SL_IF, SL_IF);
-    check_range("mean speed [rpm] (synchronous with I/f)", wsum / n * 60 / (2 * PI), 149, 151);
+    check_range("mean speed [rpm] (synchronous with I/f)", wsum / n * 60 / (2 * PI), 199, 201);
+}
+
+/* Set-point to 0 while running: down to half the handover speed, PWM off, coast;
+ * set-point back up: restart from alignment and reach it again. */
+static void test_stop_restart(void)
+{
+    printf("Stop and restart (1500 -> 0 rpm at 1.5 s, -> 1000 rpm at 3.5 s, typical):\n");
+    foc_config_t cfg; bench_default_config(&cfg);
+    cfg.sensorless = 1; cfg.bw_speed_hz = 20.0f;
+    cfg.accel_max = (float)RPM(1500); cfg.dt_comp = (float)(1e-6 * BENCH_F_PWM);
+    bench_t b; bench_init(&b, &cfg);
+    sensors_t s; sensors_typical(&s);
+    b.inv.deadtime = 1e-6;
+    bench_set_sensing(&b, &s, 1);
+    b.t = 0;
+    b.m.t_load = 0.2;
+    foc_set_mode(&b.foc, FOC_MODE_SPEED);
+    b.foc.w_target = (float)RPM(1500);
+    int stopped = 0, state_at_3 = -1;
+    double w_at_3 = 0, track = 0, wmin = 1e9, wmax = -1e9;
+    for (long k = 0; k < (long)(5.5 * BENCH_F_PWM); k++) {
+        if (k == (long)(1.5 * BENCH_F_PWM)) b.foc.w_target = 0.0f;
+        if (k == (long)(3.5 * BENCH_F_PWM)) b.foc.w_target = (float)RPM(1000);
+        bench_period(&b);
+        double w = b.m.x.wm * 60 / (2 * PI);
+        if (b.foc.sl == SL_STOP) stopped = 1;
+        if (k == (long)(3.0 * BENCH_F_PWM)) { state_at_3 = b.foc.sl; w_at_3 = w; }
+        if (b.t > 1.5 && b.foc.sl == SL_CLOSED && b.t < 3.0)
+            track = fmax(track, fabs(w - b.foc.w_ref * 60 / (2 * PI)));
+        if (b.t >= 5.0) { wmin = fmin(wmin, w); wmax = fmax(wmax, w); }
+    }
+    check_range("PWM switched off (1 = yes)", stopped, 1, 1);
+    check_range("decel: max |speed - reference| [rpm]", track, 0, 40);
+    check_range("state at 3.0 s (4 = stop)", state_at_3, SL_STOP, SL_STOP);
+    check_range("speed at 3.0 s [rpm] (coasted to rest)", w_at_3, -1, 1);
+    check_range("closed loop again (1 = yes)", b.foc.sl == SL_CLOSED, 1, 1);
+    check_range("final speed, lowest [rpm]", wmin, 990, 1000);
+    check_range("final speed, highest [rpm]", wmax, 1000, 1010);
+}
+
+/* A set-point of 0 at power-up must not energise the motor. */
+static void test_zero_at_rest(void)
+{
+    printf("Set-point 0 at power-up:\n");
+    foc_config_t cfg; bench_default_config(&cfg);
+    cfg.sensorless = 1;
+    bench_t b; bench_init(&b, &cfg);
+    foc_set_mode(&b.foc, FOC_MODE_SPEED);
+    b.foc.w_target = 0.0f;
+    double imax = 0;
+    for (long k = 0; k < (long)(0.5 * BENCH_F_PWM); k++) {
+        bench_period(&b);
+        imax = fmax(imax, hypot(b.m.x.id, b.m.x.iq));
+    }
+    check_range("state (4 = stop)", b.foc.sl, SL_STOP, SL_STOP);
+    check_range("largest current [A]", imax, 0, 1e-6);
+}
+
+/* Load above what I/f can pull (2 A gives 0.84 N m): the rotor never turns. The PLL
+ * can still follow the rotating current vector and report the I/f speed, so the
+ * lock check also asks for a back-EMF of the right size. With none, the drive must
+ * not switch over, and gives up after 1 s at the handover speed. */
+static void test_stalled_start(void)
+{
+    printf("Start against 1.0 N m (I/f limit 0.84 N m):\n");
+    foc_config_t cfg; bench_default_config(&cfg);
+    cfg.sensorless = 1; cfg.bw_speed_hz = 20.0f; cfg.accel_max = (float)RPM(1500);
+    bench_t b; bench_init(&b, &cfg);
+    b.m.t_load = 1.0;
+    foc_set_mode(&b.foc, FOC_MODE_SPEED);
+    b.foc.w_target = (float)RPM(1500);
+    int switched = 0;
+    double wmax = 0;
+    for (long k = 0; k < (long)(2.5 * BENCH_F_PWM); k++) {
+        bench_period(&b);
+        if (b.foc.sl == SL_MERGE || b.foc.sl == SL_CLOSED) switched = 1;
+        wmax = fmax(wmax, fabs(b.m.x.wm) * 60 / (2 * PI));
+    }
+    check_range("switched to the observer (0 = no)", switched, 0, 0);
+    check_range("state (4 = stop) and fault flag", b.foc.sl == SL_STOP && b.foc.fault, 1, 1);
+    check_range("rotor speed, highest [rpm]", wmax, 0, 5);
+    /* the fault holds until the set-point goes below w_min, then it may restart */
+    b.foc.w_target = 0.0f; bench_period(&b);
+    b.foc.w_target = (float)RPM(1500); b.m.t_load = 0.2;
+    for (long k = 0; k < (long)(2.0 * BENCH_F_PWM); k++) bench_period(&b);
+    check_range("after 0 and a lighter load: closed loop (1 = yes)", b.foc.sl == SL_CLOSED, 1, 1);
+}
+
+/* Running, then a load beyond the current limit: the motor stops, the observer
+ * would keep reporting speed. The small back-EMF gives it away. */
+static void test_stall_running(void)
+{
+    printf("Running at 1500 rpm, load 5 N m at 1.5 s (limit 3.8 N m):\n");
+    foc_config_t cfg; bench_default_config(&cfg);
+    cfg.sensorless = 1; cfg.bw_speed_hz = 20.0f; cfg.accel_max = (float)RPM(1500);
+    bench_t b; bench_init(&b, &cfg);
+    b.m.t_load = 0.2;
+    foc_set_mode(&b.foc, FOC_MODE_SPEED);
+    b.foc.w_target = (float)RPM(1500);
+    double t_stop = -1;
+    for (long k = 0; k < (long)(2.5 * BENCH_F_PWM); k++) {
+        if (k == (long)(1.5 * BENCH_F_PWM)) b.m.t_load = 5.0;
+        bench_period(&b);
+        if (t_stop < 0 && b.foc.sl == SL_STOP) t_stop = b.t;
+    }
+    check_range("stopped with fault (1 = yes)", b.foc.sl == SL_STOP && b.foc.fault, 1, 1);
+    check_range("detected after the load step [s]", t_stop - 1.5, 0, 0.3);
 }
 
 int main(void)
@@ -221,6 +328,10 @@ int main(void)
     test_runs();
     test_initial_angles();
     test_below_handover();
+    test_stop_restart();
+    test_zero_at_rest();
+    test_stalled_start();
+    test_stall_running();
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

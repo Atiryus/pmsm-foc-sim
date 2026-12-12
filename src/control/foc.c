@@ -29,6 +29,8 @@ void foc_init(foc_t *f, const foc_config_t *cfg)
     obs_init(&f->obs, cfg->rs, cfg->ld, cfg->psi_f, cfg->pole_pairs * cfg->w_max, cfg->ts, cfg->pll_bw_hz);
     f->sl = SL_ALIGN;
     f->theta_ol = f->w_ol = f->align_t = f->merge_t = f->merge_id0 = f->lock_t = f->w_lock = 0.0f;
+    f->emf = f->if_hold_t = f->stall_t = 0.0f;
+    f->fault = 0;
     f->v_hist[0].alpha = f->v_hist[0].beta = f->v_hist[1].alpha = f->v_hist[1].beta = 0.0f;
 }
 
@@ -98,7 +100,18 @@ static float sensorless_angle(foc_t *f)
          * is too noisy and a single agreeing sample is not proof: merging onto a
          * wrong angle reverses the motor. */
         int agrees = fabsf(f->w_lock - we_ol) < 0.1f * fabsf(we_ol);
-        f->lock_t = (fast_enough && agrees) ? f->lock_t + c->ts : 0.0f;
+        /* ... and the back-EMF is as large as a turning rotor makes it. A stalled
+         * rotor gives almost none, but the PLL, which only sees its direction, can
+         * still follow the rotating current vector and report the I/f speed. */
+        int has_emf = f->emf > 0.5f * c->psi_f * fabsf(we_ol);
+        f->lock_t = (fast_enough && agrees && has_emf) ? f->lock_t + c->ts : 0.0f;
+        /* no lock within 1 s at the handover speed: the rotor is not following */
+        f->if_hold_t = fast_enough ? f->if_hold_t + c->ts : 0.0f;
+        if (f->if_hold_t >= 1.0f) {
+            f->sl = SL_STOP;
+            f->fault = 1;
+            return f->theta_ol;
+        }
         if (f->lock_t >= c->lock_time) {
             /* Switch to the observer angle in one step, keeping the torque: the
              * measured current, seen in the observer frame, gives the q current the
@@ -128,6 +141,18 @@ static float sensorless_angle(foc_t *f)
             f->id_ref = 0.0f;
         } else {
             f->id_ref = f->merge_id0 * (1.0f - s);
+        }
+        return th_obs;
+    }
+    case SL_CLOSED: {
+        /* stall: the observer reports speed but the back-EMF is under a quarter of
+         * what that speed makes, for 50 ms (e.g. a load above the torque limit) */
+        float wo = fabsf(f->obs.w_filt);
+        int stall = wo > c->pole_pairs * 0.5f * c->w_handover && f->emf < 0.25f * c->psi_f * wo;
+        f->stall_t = stall ? f->stall_t + c->ts : 0.0f;
+        if (f->stall_t >= 0.05f) {
+            f->sl = SL_STOP;
+            f->fault = 1;
         }
         return th_obs;
     }
@@ -164,6 +189,27 @@ abc_t foc_step(foc_t *f, const foc_inputs_t *in)
         f->obs.dir = f->w_target < 0.0f ? -1.0f : 1.0f;
         obs_update(&f->obs, in->ia, in->ib, f->v_hist[1].alpha, f->v_hist[1].beta);
         f->w_lock += (c->ts / 0.02f) * (f->obs.w - f->w_lock);
+        f->emf += (c->ts / 0.02f) * (sqrtf(f->obs.za * f->obs.za + f->obs.zb * f->obs.zb) - f->emf);
+    }
+
+    /* Sensorless lower limit: below half the handover speed the back-EMF is too small
+     * to trust (README, step 4). A lower set-point brings the motor down to that speed,
+     * then the PWM is switched off and it coasts; a set-point back above it restarts
+     * from alignment, which also holds a rotor that is still turning. */
+    float w_min = 0.5f * c->w_handover;
+    float dir = f->w_target < 0.0f ? -1.0f : 1.0f;
+    int below = fabsf(f->w_target) < w_min;
+    /* the same set-point at rest, or while I/f is still slow, means: do not start */
+    if (c->sensorless && f->mode == FOC_MODE_SPEED && below &&
+        (f->sl == SL_ALIGN || (f->sl == SL_IF && fabsf(f->w_ol) <= w_min)))
+        f->sl = SL_STOP;
+    if (below) f->fault = 0;                 /* a stop command acknowledges a fault */
+    if (c->sensorless && f->mode == FOC_MODE_SPEED && f->sl == SL_STOP && !below && !f->fault) {
+        f->sl = SL_ALIGN;
+        f->align_t = f->lock_t = f->w_ol = f->theta_ol = f->if_hold_t = f->stall_t = 0.0f;
+        pi_reset(&f->pi_d);
+        pi_reset(&f->pi_q);
+        pi_reset(&f->pi_w);
     }
 
     /* ---- speed loop (slow rate) ---- */
@@ -171,11 +217,12 @@ abc_t foc_step(foc_t *f, const foc_inputs_t *in)
         f->speed_cnt = 0;
         if (c->sensorless) f->w_m = f->obs.w_filt / c->pole_pairs;
         else speed_update(f, in->theta_m);
-        if (f->mode == FOC_MODE_SPEED && (!c->sensorless || f->sl >= SL_MERGE)) {
+        if (f->mode == FOC_MODE_SPEED && (!c->sensorless || f->sl == SL_MERGE || f->sl == SL_CLOSED)) {
             /* ramp generator: the reference moves toward the set-point at accel_max */
             float tw = c->ts * c->speed_div;
             float step = c->accel_max * tw;
-            float dw = clampf(f->w_target - f->w_ref, -step, step);
+            float target = (c->sensorless && below) ? dir * w_min : f->w_target;
+            float dw = clampf(target - f->w_ref, -step, step);
             f->w_ref += dw;
             /* acceleration feed-forward: the torque the ramp needs, J a / Kt,
              * so the PI only corrects errors instead of chasing the ramp */
@@ -183,6 +230,8 @@ abc_t foc_step(foc_t *f, const foc_inputs_t *in)
             float iq_ff = c->j * (dw / tw) / kt;
             f->iq_ref = pi_step(&f->pi_w, f->w_ref - f->w_m, iq_ff);
             f->id_ref = 0.0f;                /* surface PMSM: max torque per amp at id = 0 */
+            if (c->sensorless && f->sl == SL_CLOSED && below && fabsf(f->w_ref) <= 1.001f * w_min)
+                f->sl = SL_STOP;
         }
     }
 
@@ -195,7 +244,7 @@ abc_t foc_step(foc_t *f, const foc_inputs_t *in)
     float s = sinf(f->theta_e), co = cosf(f->theta_e);
     f->i = park(f->i_ab, s, co);
 
-    if (f->mode == FOC_MODE_OFF) {
+    if (f->mode == FOC_MODE_OFF || (c->sensorless && f->mode == FOC_MODE_SPEED && f->sl == SL_STOP)) {
         f->v.d = f->v.q = 0.0f;
         f->v_hist[1] = f->v_hist[0];
         f->v_hist[0].alpha = f->v_hist[0].beta = 0.0f;

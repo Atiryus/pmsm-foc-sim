@@ -121,13 +121,30 @@ starts open-loop and hands over once the estimate is good.
    rotor follows it like a synchronous motor, lagging by its load angle. The
    observer runs from the start.
 3. **Switch-over** at 300 rpm, once the observer speed has agreed with the I/f
-   frequency within 10 % for 100 ms without a break. The control angle jumps to
+   frequency within 10 % for 100 ms without a break, and the estimated back-EMF
+   is at least half of ψ·ω. The control angle jumps to
    the observer angle in one step. To keep the torque, the measured current is
    projected onto the observer's q axis and the speed loop starts from that
    (integrator preload) and from the observed speed. The d current I/f was
    carrying makes no torque in a surface PMSM; it is ramped out over 50 ms.
 4. **Sensorless FOC**: the observer supplies the angle for Park and the speed for
    the speed loop.
+5. **Stop**: a set-point below 150 rpm (half the handover speed, where the angle
+   scatter passes 2°) brings the motor down to 150 rpm under control, then the PWM
+   is switched off and it coasts. A set-point below 150 rpm at power-up does not
+   energise the motor at all. A set-point back above 150 rpm restarts from step 1;
+   the alignment current also holds a rotor that is still turning.
+
+The back-EMF check was added after a false lock showed up in the browser
+simulator: with 1.0 N·m of load, more than the 0.84 N·m that 2 A of I/f current can
+pull, the rotor never turned, yet the drive switched over and reported 1600 rpm.
+The PLL only sees the direction of the observer's back-EMF; with the rotor still,
+that tiny residual (0.02 V instead of 8.8 V) rotates with the current vector, so the
+PLL followed it to exactly the I/f speed. Checking the size as well catches it.
+Two related guards stop the drive with a fault: no lock within 1 s at the handover
+speed (start failed), and in closed loop a back-EMF under a quarter of what the
+estimated speed should give, for 50 ms (stall). A set-point below 150 rpm clears
+the fault.
 
 A first version slid the angle from I/f to the observer over 50 ms instead. It
 worked with exact sensors but lost the rotor in reverse with 2.5 A I/f current:
@@ -175,8 +192,8 @@ scatter with real sensors passes 2°, and at 30 rpm it is 14°.
 - With PLL ≥ 50 Hz and handover ≥ 300 rpm, every start reached the set speed.
 - PLL 30 Hz with the 20 Hz speed loop: the speed oscillates by ±40 rpm. The PLL is
   inside the speed loop, so it needs to be at least ~2.5× faster.
-- Handover at 200 rpm with 2 A: I/f oscillates too much to pass the lock check, so
-  the drive stays in I/f (safe, but it never gets out). More current fixes it.
+- Handover at 200 rpm with 2 A: I/f oscillates too much to pass the lock check,
+  so the drive stops with a start fault after 1 s. More current fixes it.
 
 The speed loop runs at 20 Hz here (40 Hz with the encoder), well inside the PLL.
 At 1500 rpm with typical sensors the speed holds within ±3 rpm, and a 0.2 → 0.6
@@ -201,7 +218,9 @@ N·m load step dips it by 293 rpm, recovering in about 0.1 s.
 - **Sensorless tests** (`tests/test_sensorless.c`): observer accuracy in both
   directions, the R and L error terms against closed forms, low-speed scatter,
   full starts with load step (exact and typical sensors, reverse, rated speed),
-  starts from 12 rotor angles, and staying in I/f below the handover speed.
+  starts from 12 rotor angles, staying in I/f below the handover speed, stop
+  and restart, no current for a zero set-point at rest, and the stalled-start and
+  running-stall faults.
 
 ## Build and run
 
