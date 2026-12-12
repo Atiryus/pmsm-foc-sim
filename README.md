@@ -5,6 +5,11 @@ field-oriented current control, and sensorless speed estimation. The control
 code is written the way it would run in a 10 kHz PWM interrupt on an MCU, so it
 can later move to real hardware.
 
+**[Live simulator](https://atiryus.github.io/pmsm-foc-sim/)**: the same model and
+controllers ported to JavaScript, running in the browser. Switch between V/f,
+encoder FOC and sensorless FOC, change speed, load and sensor imperfections, and
+watch the rotor and the current vector.
+
 > Work in progress. Steps 1-4 (motor/inverter model, V/f baseline, sensored FOC,
 > realistic sensing, sensorless FOC) are done; an induction-motor VFD and
 > protections follow.
@@ -199,7 +204,22 @@ The speed loop runs at 20 Hz here (40 Hz with the encoder), well inside the PLL.
 At 1500 rpm with typical sensors the speed holds within ±3 rpm, and a 0.2 → 0.6
 N·m load step dips it by 293 rpm, recovering in about 0.1 s.
 
-## Model
+## Browser simulator
+
+`docs/index.html` and `docs/sim.js` are served by GitHub Pages at
+<https://atiryus.github.io/pmsm-foc-sim/>. `sim.js` is a line-by-line port of the
+plant, the inverter, the sensors and the controllers; Turkish and English UI.
+`tools/check_web.js` runs it on the same scenarios as the C programs (needs Node.js):
+
+```
+build/sim_foc 1500 > build/foc_1500.csv
+build/sim_sensorless 1500 0.2 0.6 > build/sensorless_ideal.csv
+node tools/check_web.js build/foc_1500.csv build/sensorless_ideal.csv
+```
+
+Encoder FOC agrees within 0.01 rpm; the sensorless start switches over at the
+same instant and agrees within 0.6 rpm (the C controller is float, the port double).
+
 
 - **Motor** (`src/plant/pmsm.c`): dq-frame equations integrated with fixed-step RK4
   in double precision; phase voltages in, phase currents out.
