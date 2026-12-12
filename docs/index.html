@@ -27,6 +27,11 @@ button,input,select{font:inherit;color:inherit}
 header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between}
 h1{font-size:clamp(30px,4.4vw,48px);line-height:1.05;font-weight:600;margin:0}
 header p{margin:6px 0 0;color:var(--ink2);max-width:62ch}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.nav{display:flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.nav a{min-height:44px;display:flex;align-items:center;padding:0 14px;color:inherit;text-decoration:none;font-size:15px}
+.nav a+a{border-left:1px solid var(--rule)}
+.nav a[aria-current=page]{background:var(--ink);color:var(--bg)}
 .lang{display:flex;gap:4px}
 .lang button{min-height:44px;min-width:48px;border:1px solid var(--rule);background:var(--bg);border-radius:8px;cursor:pointer}
 .lang button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
@@ -37,9 +42,15 @@ header p{margin:6px 0 0;color:var(--ink2);max-width:62ch}
     <h1 data-i="title">PMSM sürücü simülatörü</h1>
     <p data-i="lede">400 W'lık bir PMSM, 310 V DC bara. Aynı motoru açık çevrim V/f, enkoderli FOC ve sensörsüz FOC ile sür; rotoru, d/q eksenlerini ve akım vektörünü canlı izle.</p>
   </div>
-  <div class="lang" role="group" aria-label="Language">
-    <button id="lang-tr" aria-pressed="true">TR</button>
-    <button id="lang-en" aria-pressed="false">EN</button>
+  <div class="tools">
+    <nav class="nav" aria-label="Simulator">
+      <a href="index.html" aria-current="page">PMSM / FOC</a>
+      <a href="vfd.html" data-i="nav_im">Asenkron + VFD</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language">
+      <button id="lang-tr" aria-pressed="true">TR</button>
+      <button id="lang-en" aria-pressed="false">EN</button>
+    </div>
   </div>
 </header>
 </div></div>
@@ -239,7 +250,7 @@ footer{color:var(--ink2);font-size:14px;border-top:1px solid var(--rule);padding
 <script>
 {
 const T = {
-  tr: { title:"PMSM sürücü simülatörü", lede:"400 W'lık bir PMSM, 310 V DC bara. Aynı motoru açık çevrim V/f, enkoderli FOC ve sensörsüz FOC ile sür; rotoru, d/q eksenlerini ve akım vektörünü canlı izle.",
+  tr: { nav_im:"Asenkron + VFD", title:"PMSM sürücü simülatörü", lede:"400 W'lık bir PMSM, 310 V DC bara. Aynı motoru açık çevrim V/f, enkoderli FOC ve sensörsüz FOC ile sür; rotoru, d/q eksenlerini ve akım vektörünü canlı izle.",
     m_foc:"FOC, enkoder", cap_sl:"Turuncu d̂: gözlemcinin tahmin ettiği d ekseni.", m_sl:"FOC, sensörsüz", s_align:"Hizalama", s_merge:"Geçiş", s_closed:"Gözlemci", s_stop:"PWM kapalı",
     r_est:"tahmini hız, d/dk", r_oerr:"gözlemci açı hatası, °", r_emf:"back-EMF tahmini / ψω", k_est:"gözlemci tahmini",
     p4:"Sensörsüz kalkış, 1500 d/dk", p5:"Sensörsüz, yük 1,0 N·m: kalkamaz",
@@ -265,7 +276,7 @@ const T = {
     c_cal_h:"PWM kapalıyken 1024 örnek; değiştirince sürücü yeniden başlar.", c_comp:"Ölü zaman kompanzasyonu", c_comp_h:"Akım yönü referanstan alınır.",
     calib:"Kalibrasyon: PWM kapalı, ofsetler okunuyor…", vfnote:"V/f ölçüm kullanmaz; burada yalnızca ölü zaman etkili.",
     harm:"Torktaki harmonikler", bb:"geniş bant" },
-  en: { title:"PMSM drive simulator", lede:"A 400 W PMSM on a 310 V DC bus. Drive the same motor with open-loop V/f, encoder FOC and sensorless FOC, and watch the rotor, the d/q axes and the current vector live.",
+  en: { nav_im:"Induction + VFD", title:"PMSM drive simulator", lede:"A 400 W PMSM on a 310 V DC bus. Drive the same motor with open-loop V/f, encoder FOC and sensorless FOC, and watch the rotor, the d/q axes and the current vector live.",
     m_foc:"FOC, encoder", cap_sl:"Orange d̂: the d axis where the observer thinks it is.", m_sl:"FOC, sensorless", s_align:"Align", s_merge:"Switch-over", s_closed:"Observer", s_stop:"PWM off",
     r_est:"estimated speed, rpm", r_oerr:"observer angle error, °", r_emf:"back-EMF estimate / ψω", k_est:"observer estimate",
     p4:"Sensorless start, 1500 rpm", p5:"Sensorless, 1.0 N·m load: cannot start",

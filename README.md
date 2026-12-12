@@ -423,6 +423,31 @@ node tools/check_web.js build/foc_1500.csv build/sensorless_ideal.csv
 Encoder FOC agrees within 0.01 rpm; the sensorless start switches over at the
 same instant and agrees within 0.6 rpm (the C controller is float, the port double).
 
+A second page, `docs/vfd.html` with `docs/vfd_sim.js`, runs the induction motor
+on the V/f drive of steps 5 and 6:
+<https://atiryus.github.io/pmsm-foc-sim/vfd.html>.
+
+- Every feature can be switched on and off live: automatic or manual boost, slip
+  compensation, current limit, OV stall, brake chopper, speed search, flywheel load.
+- Buttons for a 0.3 s mains dip, a load jam and a fault reset.
+- Charts of speed, current and bus voltage with the trip levels.
+- Presets for the scenarios in the README: stall at 5 Hz, the braking stop, and
+  the mains dip with and without a speed search.
+
+`tools/check_vfd_web.js` compares it with the C programs:
+
+```
+make plots
+node tools/check_vfd_web.js build
+```
+
+Mostly the two agree point by point: within 0.04 rpm and 0.4 mA. The exceptions are
+the stretches where the dynamics amplify the float/double rounding, such as the
+current limit cycling around its level, the brake chopper switching inside its
+hysteresis band, and the OV stall holding the bus. There the curves part and come
+back together, and the script compares envelopes instead: peak current, final speed,
+20 ms means of the bus voltage. Every trip and restart falls in the same millisecond.
+
 ## Code and tests
 
 - **Motor** (`src/plant/pmsm.c`): dq-frame equations integrated with fixed-step RK4

@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asenkron motor ve VFD simülatörü</title>
+<meta name="description" content="Interactive V/f drive for a 0.75 kW induction motor: boost, slip compensation, current limit, DC link, OV stall, brake chopper, fault trips and speed search. Browser port of the pmsm-foc-sim C code.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e8eaee);--ink2:light-dark(#5b606b,#9aa0ab);--rule:light-dark(#e3e5e9,#262a33);--panel:light-dark(#f6f7f9,#161a21);--red:light-dark(#c1121f,#ff5a63);--blue:light-dark(#0b4f8a,#5aa9f0);--grey:light-dark(#9aa0ab,#6b717c);--amber:light-dark(#b45309,#f0a030);--green:light-dark(#2f7d32,#6cc070);--cage:light-dark(#c9ccd2,#3a3f49)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Literata,Georgia,serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.band{padding:clamp(18px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.src{font-size:13px;color:var(--ink2);margin:4px 0 0}.src a{color:inherit}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between}
+h1{font-size:clamp(30px,4.4vw,48px);line-height:1.05;font-weight:600;margin:0}
+header p{margin:6px 0 0;color:var(--ink2);max-width:66ch}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.nav{display:flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.nav a{min-height:44px;display:flex;align-items:center;padding:0 14px;color:inherit;text-decoration:none;font-size:15px}
+.nav a+a{border-left:1px solid var(--rule)}
+.nav a[aria-current=page]{background:var(--ink);color:var(--bg)}
+.lang{display:flex;gap:4px}
+.lang button{min-height:44px;min-width:48px;border:1px solid var(--rule);background:var(--bg);border-radius:8px;cursor:pointer}
+.lang button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+
+.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(16px,3vw,36px);align-items:start}
+@media(max-width:860px){.stage{grid-template-columns:minmax(0,1fr)}}
+.motor{position:relative;aspect-ratio:1/1;width:100%;max-width:500px;margin:0 auto}
+.motor canvas{width:100%;height:100%;display:block}
+.cap{font-size:13px;color:var(--ink2);text-align:center;margin:6px 0 0}
+.read{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);border-radius:10px;overflow:hidden;margin-top:14px}
+.read div{background:var(--bg);padding:10px 10px}
+.read b{display:block;font-size:clamp(19px,2.3vw,26px);font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}
+.read span{font-size:13px;color:var(--ink2)}
+@media(max-width:520px){.read{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.status{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.pill{font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--rule);color:var(--ink2)}
+.pill.on{border-color:currentColor;font-weight:600}
+.pill.run{color:var(--green)}.pill.warn{color:var(--amber)}.pill.bad{color:var(--red)}.pill.info{color:var(--blue)}
+.msg{font-size:14px;margin:8px 0 0;min-height:2.8em;color:var(--ink2)}
+.msg.bad{color:var(--red)}
+.ol{margin-top:8px;font-size:13px;color:var(--ink2)}
+.ol .bar{height:8px;border-radius:4px;background:var(--panel);border:1px solid var(--rule);overflow:hidden;margin-top:3px}
+.ol .bar i{display:block;height:100%;background:var(--amber)}
+
+.ctl{display:grid;gap:14px}
+.row label{display:flex;justify-content:space-between;gap:8px;font-size:15px}
+.row output{font-variant-numeric:tabular-nums;font-weight:600}
+.row small{display:block;color:var(--ink2);font-size:13px;line-height:1.4}
+input[type=range]{width:100%;height:40px;accent-color:var(--red);margin:0}
+.feat{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 18px}
+@media(max-width:480px){.feat{grid-template-columns:minmax(0,1fr)}}
+.chk{display:flex;gap:10px;align-items:flex-start;min-height:40px;cursor:pointer;font-size:15px}
+.chk input{width:22px;height:22px;margin:2px 0 0;accent-color:var(--blue);flex:none}
+.chk small{display:block;color:var(--ink2);font-size:13px;line-height:1.35}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.btns button{min-height:44px;padding:0 14px;border:1px solid var(--rule);background:var(--panel);border-radius:10px;cursor:pointer}
+.btns button.main{background:var(--red);color:#fff;border-color:var(--red)}
+.presets{border-top:1px solid var(--rule);padding-top:14px}
+.presets h2{font-size:15px;margin:0 0 8px;font-weight:600}
+.presets button{text-align:left}
+.off{opacity:.45}
+
+.charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(16px,2.4vw,28px)}
+@media(max-width:1000px){.charts{grid-template-columns:minmax(0,1fr)}}
+.chart h3{font-size:16px;margin:0 0 4px;font-weight:600}
+.chart .key{font-size:13px;color:var(--ink2);display:flex;gap:12px;flex-wrap:wrap}
+.chart .key i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:6px;border-radius:2px}
+.plot{position:relative;height:210px}
+.plot canvas{width:100%;height:100%;display:block}
+.tip{position:absolute;pointer-events:none;background:var(--bg);border:1px solid var(--rule);border-radius:8px;padding:6px 9px;font-size:13px;line-height:1.35;display:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+footer{color:var(--ink2);font-size:14px;border-top:1px solid var(--rule);padding-top:14px;margin-top:8px}
+</style>
+</head>
+<body>
+
+<div class="band"><div class="wrap">
+<header>
+  <div>
+    <h1 data-i="title">Asenkron motor ve VFD</h1>
+    <p data-i="lede">0,75 kW, 4 kutuplu, 230 V asenkron motor; klasik V/f sürücü, 680 µF DC bara. Boost, kayma kompanzasyonu ve akım sınırını aç kapa; barayı frenle şişir, şebekeyi kes, yükü sıkıştır ve korumaların ne yaptığını izle.</p>
+  </div>
+  <div class="tools">
+    <nav class="nav" aria-label="Simulator">
+      <a href="index.html" data-i="nav_pmsm">PMSM / FOC</a>
+      <a href="vfd.html" aria-current="page" data-i="nav_im">Asenkron + VFD</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language">
+      <button id="lang-tr" aria-pressed="true">TR</button>
+      <button id="lang-en" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap stage">
+  <div>
+    <div class="motor"><canvas id="motor" aria-label="Motor view"></canvas></div>
+    <p class="cap" data-i="cap">Eşdeğer 2 kutuplu görünüm, açılar elektriksel. Turuncu ok stator akısı (sürücünün frekansıyla döner), işaretli çubuk rotor. Aradaki kayma torku üretir.</p>
+    <div class="read">
+      <div><b id="r-rpm">0</b><span data-i="r_speed">hız, d/dk</span></div>
+      <div><b id="r-f">0</b><span data-i="r_f">çıkış, Hz</span></div>
+      <div><b id="r-tq">0</b><span data-i="r_torque">tork, N·m</span></div>
+      <div><b id="r-i">0</b><span data-i="r_i">akım, A rms</span></div>
+      <div><b id="r-v">0</b><span data-i="r_v">DC bara, V</span></div>
+    </div>
+    <div class="status" aria-live="polite">
+      <span class="pill" id="st-state"></span>
+      <span class="pill" id="st-lim" data-i="st_lim">akım sınırı</span>
+      <span class="pill" id="st-ovs" data-i="st_ovs">OV stall</span>
+      <span class="pill" id="st-br" data-i="st_br">chopper</span>
+      <span class="pill" id="st-srch" data-i="st_srch">hız arama</span>
+      <span class="pill" id="st-mains" data-i="st_mains">şebeke yok</span>
+    </div>
+    <p class="msg" id="msg"></p>
+    <div class="ol"><span data-i="ol">Motor ısıl modeli (I²t), trip seviyesine oran</span> <b id="r-ol">0 %</b><div class="bar"><i id="ol-bar" style="width:0%"></i></div></div>
+  </div>
+
+  <div class="ctl">
+    <div class="row">
+      <label for="freq"><span data-i="l_freq">Çıkış frekansı</span><output id="o-freq"></output></label>
+      <input id="freq" type="range" min="0" max="60" step="1" value="25">
+    </div>
+    <div class="row">
+      <label for="load"><span data-i="l_load">Yük torku</span><output id="o-load"></output></label>
+      <input id="load" type="range" min="0" max="8" step="0.25" value="2">
+      <small data-i="h_load">Nominal 5,03 N·m.</small>
+    </div>
+    <div class="row">
+      <label for="ramp"><span data-i="l_ramp">Rampa süresi (0 → 50 Hz)</span><output id="o-ramp"></output></label>
+      <input id="ramp" type="range" min="0" max="6" step="1" value="3">
+    </div>
+    <div class="feat">
+      <label class="chk"><input type="checkbox" id="f-auto" checked><span><span data-i="f_auto">Otomatik boost</span><small data-i="f_auto_h">Stator akısını yükten bağımsız sabit tutar.</small></span></label>
+      <label class="chk"><input type="checkbox" id="f-slip" checked><span><span data-i="f_slip">Kayma kompanzasyonu</span><small data-i="f_slip_h">Torku tahmin edip kaymayı frekansa ekler.</small></span></label>
+      <label class="chk"><input type="checkbox" id="f-lim" checked><span><span data-i="f_lim">Akım sınırı (1,5 × nominal)</span><small data-i="f_lim_h">Trip yerine frekansı geri çeker.</small></span></label>
+      <label class="chk"><input type="checkbox" id="f-ovs"><span><span data-i="f_ovs">OV stall</span><small data-i="f_ovs_h">370 V üstünde yavaşlamayı tutar.</small></span></label>
+      <label class="chk"><input type="checkbox" id="f-br"><span><span data-i="f_br">Fren chopper'ı, 150 Ω</span><small data-i="f_br_h">380 V'ta açılır, 370 V'ta kapanır.</small></span></label>
+      <label class="chk"><input type="checkbox" id="f-srch"><span><span data-i="f_srch">Hız arama (flying start)</span><small data-i="f_srch_h">Trip sonrası dönen motoru yakalar.</small></span></label>
+      <label class="chk"><input type="checkbox" id="f-fly"><span><span data-i="f_fly">Volanlı yük (4 × atalet)</span><small data-i="f_fly_h">Durdururken 247 J geri gelir.</small></span></label>
+    </div>
+    <div class="row" id="boost-row">
+      <label for="boost"><span data-i="l_boost">Manuel boost (otomatik kapalıyken)</span><output id="o-boost"></output></label>
+      <input id="boost" type="range" min="0" max="20" step="1" value="0">
+    </div>
+    <div class="row">
+      <label for="scale"><span data-i="l_scale">Zaman ölçeği</span><output id="o-scale"></output></label>
+      <input id="scale" type="range" min="0" max="4" step="1" value="2">
+    </div>
+    <div class="btns">
+      <button id="play" class="main" data-i="pause">Duraklat</button>
+      <button id="dip" data-i="dip">Şebeke kesintisi 0,3 s</button>
+      <button id="jam" data-i="jam">Yük sıkışması 20 N·m</button>
+      <button id="rst" data-i="rst">Hatayı sıfırla</button>
+      <button id="reset" data-i="reset">Baştan başlat</button>
+    </div>
+    <div class="presets">
+      <h2 data-i="try">Dene</h2>
+      <div class="btns">
+        <button id="p1" data-i="p1">5 Hz, nominal yük, düz V/f: motor durur</button>
+        <button id="p2" data-i="p2">Aynısı, otomatik boost + kayma komp.</button>
+        <button id="p3" data-i="p3">Volanlı yükü 1 s'de durdur, OV koruması yok</button>
+        <button id="p4" data-i="p4">Aynısı, fren chopper'ı ile</button>
+        <button id="p5" data-i="p5">Şebeke kesintisi, hız arama yok</button>
+        <button id="p6" data-i="p6">Şebeke kesintisi, hız arama ile</button>
+      </div>
+    </div>
+  </div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+  <div class="charts">
+    <div class="chart">
+      <h3 data-i="c_speed">Hız, son 4 saniye</h3>
+      <div class="key"><span><i style="background:var(--blue)"></i><span data-i="k_rotor">rotor</span></span><span><i style="background:var(--grey)"></i><span data-i="k_sync">senkron (çıkış frekansı)</span></span></div>
+      <div class="plot"><canvas id="cs"></canvas><div class="tip" id="ts"></div></div>
+    </div>
+    <div class="chart">
+      <h3 data-i="c_cur">Akım |i|, tepe</h3>
+      <div class="key"><span><i style="background:var(--ink)"></i><span data-i="k_i">akım</span></span><span><i style="background:var(--amber)"></i><span data-i="k_lim">akım sınırı</span></span><span><i style="background:var(--red)"></i>OC trip</span></div>
+      <div class="plot"><canvas id="cc"></canvas><div class="tip" id="tc"></div></div>
+    </div>
+    <div class="chart">
+      <h3 data-i="c_bus">DC bara gerilimi</h3>
+      <div class="key"><span><i style="background:var(--blue)"></i><span data-i="k_bus">bara</span></span><span><i style="background:var(--red)"></i>OV 400 / UV 200 V</span></div>
+      <div class="plot"><canvas id="cb"></canvas><div class="tip" id="tb"></div></div>
+    </div>
+  </div>
+  <footer data-i="foot">Motor, DC bara, V/f kontrolcü ve korumalar, pmsm-foc-sim projesindeki C kodunun JavaScript karşılığıdır (tools/check_vfd_web.js aynı senaryolarda karşılaştırır; trip anları aynı milisaniyededir). Kontrolcü 10 kHz'de çalışır.</footer>
+  <p class="src"><a href="https://github.com/Atiryus/pmsm-foc-sim">github.com/Atiryus/pmsm-foc-sim</a></p>
+</div></div>
+
+<script src="vfd_sim.js"></script>
+<script>
+{
+const T = {
+  tr: { title:"Asenkron motor ve VFD", lede:"0,75 kW, 4 kutuplu, 230 V asenkron motor; klasik V/f sürücü, 680 µF DC bara. Boost, kayma kompanzasyonu ve akım sınırını aç kapa; barayı frenle şişir, şebekeyi kes, yükü sıkıştır ve korumaların ne yaptığını izle.",
+    nav_pmsm:"PMSM / FOC", nav_im:"Asenkron + VFD",
+    cap:"Eşdeğer 2 kutuplu görünüm, açılar elektriksel. Turuncu ok stator akısı (sürücünün frekansıyla döner), işaretli çubuk rotor. Aradaki kayma torku üretir.",
+    r_speed:"hız, d/dk", r_f:"çıkış, Hz", r_torque:"tork, N·m", r_i:"akım, A rms", r_v:"DC bara, V",
+    st_lim:"akım sınırı", st_ovs:"OV stall", st_br:"chopper", st_srch:"hız arama", st_mains:"şebeke yok",
+    states:["Bara şarj oluyor","Hazır","Çalışıyor","Hata, yeniden başlayacak","Kilitli: hatayı sıfırla"],
+    faults:["","OC aşırı akım","OV aşırı gerilim","UV düşük gerilim","OL motor aşırı yükü"],
+    ol:"Motor ısıl modeli (I²t), trip seviyesine oran",
+    l_freq:"Çıkış frekansı", l_load:"Yük torku", h_load:"Nominal 5,03 N·m.", l_ramp:"Rampa süresi (0 → 50 Hz)",
+    f_auto:"Otomatik boost", f_auto_h:"Stator akısını yükten bağımsız sabit tutar.",
+    f_slip:"Kayma kompanzasyonu", f_slip_h:"Torku tahmin edip kaymayı frekansa ekler.",
+    f_lim:"Akım sınırı (1,5 × nominal)", f_lim_h:"Trip yerine frekansı geri çeker.",
+    f_ovs:"OV stall", f_ovs_h:"370 V üstünde yavaşlamayı tutar.",
+    f_br:"Fren chopper'ı, 150 Ω", f_br_h:"380 V'ta açılır, 370 V'ta kapanır.",
+    f_srch:"Hız arama (flying start)", f_srch_h:"Trip sonrası dönen motoru yakalar.",
+    f_fly:"Volanlı yük (4 × atalet)", f_fly_h:"Durdururken 247 J geri gelir.",
+    l_boost:"Manuel boost (otomatik kapalıyken)", l_scale:"Zaman ölçeği",
+    pause:"Duraklat", play:"Devam", dip:"Şebeke kesintisi 0,3 s", jam:"Yük sıkışması 20 N·m", rst:"Hatayı sıfırla", reset:"Baştan başlat", try:"Dene",
+    p1:"5 Hz, nominal yük, düz V/f: motor durur", p2:"Aynısı, otomatik boost + kayma komp.",
+    p3:"Volanlı yükü 1 s'de durdur, OV koruması yok", p4:"Aynısı, fren chopper'ı ile",
+    p5:"Şebeke kesintisi, hız arama yok", p6:"Şebeke kesintisi, hız arama ile",
+    c_speed:"Hız, son 4 saniye", k_rotor:"rotor", k_sync:"senkron (çıkış frekansı)", c_cur:"Akım |i|, tepe", k_i:"akım", k_lim:"akım sınırı",
+    c_bus:"DC bara gerilimi", k_bus:"bara",
+    foot:"Motor, DC bara, V/f kontrolcü ve korumalar, pmsm-foc-sim projesindeki C kodunun JavaScript karşılığıdır (tools/check_vfd_web.js aynı senaryolarda karşılaştırır; trip anları aynı milisaniyededir). Kontrolcü 10 kHz'de çalışır.",
+    rpm:"d/dk", slip:"kayma", flux:"ψs",
+    m_run:"Kayma {s} d/dk. Yük arttıkça rotor senkron hızın daha gerisinde kalır; kayma kompanzasyonu frekansı o kadar yükseltir.",
+    m_stall:"Motor duruyor: düşük frekansta V/f gerilimi stator direncindeki düşümü karşılamıyor. Otomatik boostu aç.",
+    m_lim:"Akım sınırda: rampa durdu, frekans rotora doğru çekiliyor. Trip yok.",
+    m_ovs:"Bara 370 V üstünde: OV stall yavaşlamayı tutuyor, enerji kayıplarda harcanıyor.",
+    m_br:"Fren chopper'ı açık: frenleme enerjisi 150 Ω dirençte yanıyor.",
+    m_srch:"Hız arama: düşük gerilimle frekans taranıyor; hava aralığı gücü eksiye döndüğü an rotor frekansı bulunmuş olur.",
+    m_fault:"Trip: {f}. Kapılar kapalı, motor serbest dönüyor. OC ve UV kendiliğinden en fazla 3 kez yeniden başlar.",
+    m_lock:"Kilitli: {f}. Sürücü kendi başına başlamaz.",
+    m_mains:"Şebeke yok: motor kondansatörden besleniyor, bara düşüyor.",
+    m_ready:"Hazır, çıkış 0 Hz." },
+  en: { title:"Induction motor and VFD", lede:"A 0.75 kW, 4-pole, 230 V induction motor on a classic V/f drive with a 680 µF DC link. Switch boost, slip compensation and the current limit on and off; pump up the bus by braking, cut the mains, jam the load and watch what the protections do.",
+    nav_pmsm:"PMSM / FOC", nav_im:"Induction + VFD",
+    cap:"Equivalent two-pole view, angles are electrical. The orange arrow is the stator flux (turning at the drive's frequency), the marked bar is the rotor. The slip between them makes the torque.",
+    r_speed:"speed, rpm", r_f:"output, Hz", r_torque:"torque, N·m", r_i:"current, A rms", r_v:"DC bus, V",
+    st_lim:"current limit", st_ovs:"OV stall", st_br:"chopper", st_srch:"speed search", st_mains:"mains off",
+    states:["Bus charging","Ready","Running","Fault, will restart","Locked out: reset the fault"],
+    faults:["","OC over-current","OV over-voltage","UV under-voltage","OL motor overload"],
+    ol:"Motor thermal image (I²t), share of the trip level",
+    l_freq:"Output frequency", l_load:"Load torque", h_load:"Rated 5.03 N·m.", l_ramp:"Ramp time (0 → 50 Hz)",
+    f_auto:"Automatic boost", f_auto_h:"Keeps the stator flux constant whatever the load.",
+    f_slip:"Slip compensation", f_slip_h:"Estimates the torque and adds the slip to the frequency.",
+    f_lim:"Current limit (1.5 × rated)", f_lim_h:"Pulls the frequency back instead of tripping.",
+    f_ovs:"OV stall", f_ovs_h:"Holds the deceleration above 370 V.",
+    f_br:"Brake chopper, 150 Ω", f_br_h:"On at 380 V, off at 370 V.",
+    f_srch:"Speed search (flying start)", f_srch_h:"Catches a still-turning motor after a trip.",
+    f_fly:"Flywheel load (4 × inertia)", f_fly_h:"A stop sends back 247 J.",
+    l_boost:"Manual boost (with automatic off)", l_scale:"Time scale",
+    pause:"Pause", play:"Resume", dip:"Mains dip 0.3 s", jam:"Load jam 20 N·m", rst:"Reset fault", reset:"Start over", try:"Try",
+    p1:"5 Hz, rated load, plain V/f: the motor stalls", p2:"Same, automatic boost + slip comp.",
+    p3:"Stop the flywheel in 1 s, no OV protection", p4:"Same, with the brake chopper",
+    p5:"Mains dip, no speed search", p6:"Mains dip, with speed search",
+    c_speed:"Speed, last 4 seconds", k_rotor:"rotor", k_sync:"synchronous (output frequency)", c_cur:"Current |i|, peak", k_i:"current", k_lim:"current limit",
+    c_bus:"DC bus voltage", k_bus:"bus",
+    foot:"The motor, DC link, V/f controller and protections are the JavaScript equivalent of the C code in the pmsm-foc-sim project (tools/check_vfd_web.js compares them on the same scenarios; trips happen in the same millisecond). The controller runs at 10 kHz.",
+    rpm:"rpm", slip:"slip", flux:"ψs",
+    m_run:"Slip {s} rpm. The more load, the further the rotor falls behind synchronous speed; slip compensation raises the frequency by that much.",
+    m_stall:"Motor stalled: at low frequency the V/f voltage does not cover the stator resistance drop. Turn on automatic boost.",
+    m_lim:"Current at the limit: the ramp has stopped and the frequency is pulled toward the rotor. No trip.",
+    m_ovs:"Bus above 370 V: the OV stall holds the deceleration, the energy goes into the losses.",
+    m_br:"Brake chopper on: the braking energy burns in the 150 Ω resistor.",
+    m_srch:"Speed search: scanning the frequency at low voltage; when the air-gap power turns negative, the rotor frequency is found.",
+    m_fault:"Trip: {f}. Gates off, the motor coasts. OC and UV restart on their own, at most 3 times.",
+    m_lock:"Locked out: {f}. The drive will not start on its own.",
+    m_mains:"Mains off: the motor runs from the capacitor and the bus is falling.",
+    m_ready:"Ready, output 0 Hz." } };
+let lang = "tr";
+const $ = id => document.getElementById(id);
+const V = VfdSim;
+function setLang(l) {
+  lang = l; document.documentElement.lang = l;
+  document.querySelectorAll("[data-i]").forEach(e => { const k = e.dataset.i; if (typeof T[l][k] === "string") e.textContent = T[l][k]; });
+  $("lang-tr").setAttribute("aria-pressed", l === "tr"); $("lang-en").setAttribute("aria-pressed", l === "en");
+  $("play").textContent = running ? T[l].pause : T[l].play;
+  syncOutputs();
+  try { localStorage.setItem("pmsm-lang", l); } catch (e) {}
+}
+
+/* ---------- simulation ---------- */
+const SCALES = [1/50, 1/20, 1/5, 1/2, 1], SCALE_TXT = ["1/50", "1/20", "1/5", "1/2", "1×"];
+const RAMPS = [0.1, 0.3, 0.5, 1, 2, 3, 5];
+let sim, running = true, hist = [], lastLog = 0, events = [];
+const HIST_S = 4.0, LOG_DT = 0.002;
+function fresh() {
+  sim = new V.Sim({ protect: true });
+  hist = []; lastLog = -1; events = [];
+  applyAll();
+}
+function applyAll() {
+  const c = sim.cfg, r = RAMPS[+$("ramp").value];
+  c.tAccel = c.tDecel = r;
+  c.autoBoost = $("f-auto").checked; c.slipComp = $("f-slip").checked; c.iLimitOn = $("f-lim").checked;
+  c.ovStallOn = $("f-ovs").checked; c.boostV = +$("boost").value;
+  sim.prot.c.brakeOn = $("f-br").checked;
+  sim.speedSearch = $("f-srch").checked;
+  sim.m.m.j = V.IM.j * ($("f-fly").checked ? 4 : 1);
+  sim.vfd.setFrequency(+$("freq").value);
+  if (!events.some(e => e.kind === "jam")) sim.m.tload = +$("load").value;
+  $("boost-row").classList.toggle("off", c.autoBoost);
+  syncOutputs();
+}
+function log() {
+  if (sim.t - lastLog < LOG_DT) return;
+  lastLog = sim.t;
+  const s = sim.snapshot();
+  hist.push(s);
+  while (hist.length && hist[0].t < s.t - HIST_S) hist.shift();
+}
+function advance(simSeconds) {
+  const n = Math.min(20000, Math.round(simSeconds / V.TS));
+  for (let k = 0; k < n; k++) {
+    for (const e of events) if (sim.t >= e.end && !e.done) { e.done = true; e.off(); }
+    events = events.filter(e => !e.done);
+    sim.period(); log();
+  }
+}
+
+/* ---------- controls ---------- */
+function syncOutputs() {
+  $("o-freq").textContent = $("freq").value + " Hz  (" + Math.round($("freq").value * 30) + " " + T[lang].rpm + ")";
+  $("o-load").textContent = (+$("load").value).toFixed(2) + " N·m";
+  $("o-ramp").textContent = RAMPS[+$("ramp").value] + " s";
+  $("o-boost").textContent = $("boost").value + " V";
+  $("o-scale").textContent = SCALE_TXT[+$("scale").value];
+}
+["freq", "load", "ramp", "boost"].forEach(id => $(id).addEventListener("input", applyAll));
+["f-auto", "f-slip", "f-lim", "f-ovs", "f-br", "f-srch", "f-fly"].forEach(id => $(id).addEventListener("change", applyAll));
+$("scale").addEventListener("input", syncOutputs);
+$("play").addEventListener("click", () => { running = !running; $("play").textContent = running ? T[lang].pause : T[lang].play; });
+$("dip").addEventListener("click", () => {
+  if (events.some(e => e.kind === "dip")) return;
+  sim.bus.mains = false;
+  events.push({ kind: "dip", end: sim.t + 0.3, off: () => { sim.bus.mains = true; } });
+});
+$("jam").addEventListener("click", () => {
+  if (events.some(e => e.kind === "jam")) return;
+  sim.m.tload = 20;
+  events.push({ kind: "jam", end: sim.t + 1.0, off: () => { sim.m.tload = +$("load").value; } });
+});
+$("rst").addEventListener("click", () => sim.prot.reset());
+$("reset").addEventListener("click", () => { fresh(); });
+function preset(o) {
+  $("freq").value = o.f; $("load").value = o.load; $("ramp").value = o.ramp;
+  $("f-auto").checked = o.auto; $("f-slip").checked = o.slip; $("f-lim").checked = o.lim;
+  $("f-ovs").checked = !!o.ovs; $("f-br").checked = !!o.br; $("f-srch").checked = !!o.srch; $("f-fly").checked = !!o.fly;
+  $("boost").value = 0;
+  fresh();
+  advance(o.settle || 0);
+  if (o.then) o.then();
+  if (!running) $("play").click();
+}
+$("p1").addEventListener("click", () => preset({ f: 5, load: 0, ramp: 3, auto: false, slip: false, lim: true, settle: 1.5,
+  then: () => { $("load").value = 5; applyAll(); } }));
+$("p2").addEventListener("click", () => preset({ f: 5, load: 0, ramp: 3, auto: true, slip: true, lim: true, settle: 1.5,
+  then: () => { $("load").value = 5; applyAll(); } }));
+$("p3").addEventListener("click", () => preset({ f: 50, load: 0, ramp: 3, auto: true, slip: true, lim: true, fly: true, settle: 2.6,
+  then: () => { $("ramp").value = 3; $("freq").value = 0; applyAll(); } }));
+$("p4").addEventListener("click", () => preset({ f: 50, load: 0, ramp: 3, auto: true, slip: true, lim: true, fly: true, br: true, settle: 2.6,
+  then: () => { $("freq").value = 0; applyAll(); } }));
+$("p5").addEventListener("click", () => preset({ f: 40, load: 0.5, ramp: 3, auto: true, slip: true, lim: true, settle: 1.6,
+  then: () => $("dip").click() }));
+$("p6").addEventListener("click", () => preset({ f: 40, load: 0.5, ramp: 3, auto: true, slip: true, lim: true, srch: true, settle: 1.6,
+  then: () => $("dip").click() }));
+$("lang-tr").addEventListener("click", () => setLang("tr"));
+$("lang-en").addEventListener("click", () => setLang("en"));
+
+/* ---------- drawing ---------- */
+let C = {};
+function colors() {
+  const probe = document.createElement("span"); document.body.appendChild(probe);
+  const res = n => { probe.style.color = `var(${n})`; return getComputedStyle(probe).color; };
+  C = { ink: res("--ink"), ink2: res("--ink2"), rule: res("--rule"), red: res("--red"), blue: res("--blue"), grey: res("--grey"),
+        bg: res("--bg"), panel: res("--panel"), amber: res("--amber"), cage: res("--cage"), green: res("--green") };
+  probe.remove();
+}
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { g, w: r.width, h: r.height };
+}
+function arrow(g, x0, y0, x1, y1, col, wdt) {
+  const a = Math.atan2(y1 - y0, x1 - x0), L = Math.hypot(x1 - x0, y1 - y0);
+  if (L < 2) return;
+  const hl = Math.min(14, L * 0.35);
+  g.strokeStyle = col; g.fillStyle = col; g.lineWidth = wdt; g.lineCap = "round";
+  g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1 - hl * 0.7 * Math.cos(a), y1 - hl * 0.7 * Math.sin(a)); g.stroke();
+  g.beginPath(); g.moveTo(x1, y1);
+  g.lineTo(x1 - hl * Math.cos(a - 0.38), y1 - hl * Math.sin(a - 0.38));
+  g.lineTo(x1 - hl * Math.cos(a + 0.38), y1 - hl * Math.sin(a + 0.38)); g.closePath(); g.fill();
+}
+function drawMotor() {
+  const { g, w, h } = fit($("motor"));
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 6;
+  const Ro = R * 0.94, Ri = R * 0.72, Rr = R * 0.6;
+  const s = hist.length ? hist[hist.length - 1] : sim.snapshot();
+  g.clearRect(0, 0, w, h);
+  /* stator */
+  g.fillStyle = C.panel; g.beginPath(); g.arc(cx, cy, Ro, 0, 2 * Math.PI); g.arc(cx, cy, Ri, 0, 2 * Math.PI, true); g.fill();
+  g.strokeStyle = C.rule; g.lineWidth = 1;
+  for (let k = 0; k < 24; k++) {
+    const a = k * Math.PI / 12; g.beginPath();
+    g.moveTo(cx + Ri * Math.cos(a), cy - Ri * Math.sin(a)); g.lineTo(cx + (Ri + R * 0.08) * Math.cos(a), cy - (Ri + R * 0.08) * Math.sin(a)); g.stroke();
+  }
+  g.beginPath(); g.arc(cx, cy, Ro, 0, 2 * Math.PI); g.stroke();
+  ["a", "b", "c"].forEach((ph, k) => {
+    const a = k * 2 * Math.PI / 3;
+    g.fillStyle = C.ink2; g.font = `600 ${Math.max(13, R * 0.06)}px Literata, serif`; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(ph, cx + R * 0.985 * Math.cos(a), cy - R * 0.985 * Math.sin(a));
+  });
+  /* cage rotor: end ring, bars, one marked bar */
+  const th = s.thetaE;
+  g.fillStyle = C.panel; g.beginPath(); g.arc(cx, cy, Rr, 0, 2 * Math.PI); g.fill();
+  g.strokeStyle = C.cage; g.lineWidth = Math.max(3, R * 0.025);
+  g.beginPath(); g.arc(cx, cy, Rr * 0.9, 0, 2 * Math.PI); g.stroke();
+  for (let k = 0; k < 18; k++) {
+    const a = th + k * 2 * Math.PI / 18, mark = k === 0;
+    g.strokeStyle = mark ? C.ink : C.cage; g.lineWidth = mark ? Math.max(4, R * 0.03) : Math.max(3, R * 0.022);
+    g.beginPath(); g.moveTo(cx + Rr * 0.62 * Math.cos(a), cy - Rr * 0.62 * Math.sin(a));
+    g.lineTo(cx + Rr * 0.9 * Math.cos(a), cy - Rr * 0.9 * Math.sin(a)); g.stroke();
+  }
+  g.fillStyle = C.bg; g.beginPath(); g.arc(cx, cy, R * 0.05, 0, 2 * Math.PI); g.fill();
+  /* stator flux (0.6 Wb reaches the bore) and current (5 A) */
+  const psi = Math.hypot(s.psa, s.psb), kf = (Ri - 8) / 0.7;
+  if (psi > 0.01) arrow(g, cx, cy, cx + kf * s.psa, cy - kf * s.psb, C.amber, 4);
+  const imag = Math.hypot(s.ia, s.ib), ki = (Ri - 8) / 8 * (imag > 8 ? 8 / imag : 1);
+  if (imag > 0.05) arrow(g, cx, cy, cx + ki * s.ia, cy - ki * s.ib, C.ink, 2.5);
+  g.fillStyle = C.ink2; g.font = "14px Literata, serif"; g.textAlign = "left"; g.textBaseline = "top";
+  g.fillText(`|ψs| = ${psi.toFixed(2)} Wb   |i| = ${imag.toFixed(2)} A`, 4, 4);
+  if (s.gates && Math.abs(s.fOut) > 0.5) {
+    const slip = s.syncRpm - s.rpm;
+    g.textBaseline = "bottom";
+    g.fillText(`${T[lang].slip}: ${slip.toFixed(0)} ${T[lang].rpm} (${(slip / 30).toFixed(2)} Hz)`, 4, h - 4);
+  }
+}
+
+const hover = {};
+function niceStep(r) { const m = Math.pow(10, Math.floor(Math.log10(r / 4))); const n = r / 4 / m; return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * m; }
+function fmt(v) { return Math.abs(v) >= 1000 ? (v / 1000).toFixed(1) + "k" : +v.toFixed(2) + ""; }
+function drawChart(id, tipId, series, lo, hi, unit, lines) {
+  const { g, w, h } = fit($(id));
+  const L = 44, Rm = 8, Tm = 8, B = 22, pw = w - L - Rm, ph = h - Tm - B;
+  g.clearRect(0, 0, w, h);
+  if (!hist.length) return;
+  const t1 = hist[hist.length - 1].t, t0 = t1 - HIST_S;
+  const X = t => L + (t - t0) / HIST_S * pw, Y = v => Tm + (1 - (v - lo) / (hi - lo)) * ph;
+  g.font = "13px Literata, serif"; g.fillStyle = C.ink2; g.strokeStyle = C.rule; g.lineWidth = 1;
+  g.textAlign = "right"; g.textBaseline = "middle";
+  const step = niceStep(hi - lo);
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
+    g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + pw, Y(v)); g.stroke(); g.fillText(fmt(v), L - 6, Y(v));
+  }
+  g.textAlign = "center"; g.textBaseline = "top";
+  for (let t = Math.ceil(t0); t <= t1; t += 1) if (t >= 0) g.fillText(t.toFixed(0) + " s", X(t), h - B + 6);
+  g.save(); g.beginPath(); g.rect(L, Tm, pw, ph); g.clip();
+  for (const ln of lines || []) {
+    if (ln.v < lo || ln.v > hi) continue;
+    g.strokeStyle = ln.col; g.lineWidth = 1; g.setLineDash([5, 4]);
+    g.beginPath(); g.moveTo(L, Y(ln.v)); g.lineTo(L + pw, Y(ln.v)); g.stroke(); g.setLineDash([]);
+  }
+  for (const se of series) {
+    g.strokeStyle = se.col; g.lineWidth = se.w || 2; g.setLineDash(se.dash || []);
+    g.beginPath(); let pen = false;
+    hist.forEach(p => { const v = se.f(p); if (!isFinite(v)) { pen = false; return; } const x = X(p.t), y = Y(v); pen ? g.lineTo(x, y) : g.moveTo(x, y); pen = true; });
+    g.stroke(); g.setLineDash([]);
+  }
+  g.restore();
+  const hx = hover[id], tip = $(tipId);
+  if (hx != null && hx >= L && hx <= L + pw) {
+    const t = t0 + (hx - L) / pw * HIST_S;
+    let best = hist[0]; for (const p of hist) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    g.strokeStyle = C.ink2; g.beginPath(); g.moveTo(X(best.t), Tm); g.lineTo(X(best.t), Tm + ph); g.stroke();
+    tip.style.display = "block"; tip.innerHTML = "";
+    const line = (txt, col) => { const d = document.createElement("div"); if (col) d.style.color = col; d.textContent = txt; tip.appendChild(d); };
+    line(best.t.toFixed(3) + " s");
+    series.forEach(se => { const v = se.f(best); if (isFinite(v)) line(se.name() + ": " + v.toFixed(se.dp) + " " + unit, se.col); });
+    tip.style.left = Math.min(X(best.t) + 12, w - tip.offsetWidth - 4) + "px"; tip.style.top = (Tm + 4) + "px";
+  } else tip.style.display = "none";
+}
+["cs", "cc", "cb"].forEach(id => {
+  const cv = $(id);
+  cv.addEventListener("pointermove", e => { hover[id] = e.clientX - cv.getBoundingClientRect().left; });
+  cv.addEventListener("pointerleave", () => { hover[id] = null; });
+});
+function range(fns, minSpan, floor) {
+  let lo = Infinity, hi = -Infinity;
+  for (const p of hist) for (const f of fns) { const v = f(p); if (isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  if (floor !== undefined) lo = Math.min(lo, floor);
+  if (hi - lo < minSpan) { const m = (hi + lo) / 2; lo = m - minSpan / 2; hi = m + minSpan / 2; }
+  const pad = (hi - lo) * 0.08;
+  return [lo - pad, hi + pad];
+}
+function drawCharts() {
+  const sp = range([p => p.rpm, p => p.gates ? p.syncRpm : NaN], 60, 0);
+  drawChart("cs", "ts", [
+    { f: p => p.gates ? p.syncRpm : NaN, col: C.grey, w: 1.5, dash: [5, 4], name: () => T[lang].k_sync, dp: 0 },
+    { f: p => p.rpm, col: C.blue, w: 2, name: () => T[lang].k_rotor, dp: 0 },
+  ], sp[0], sp[1], T[lang].rpm);
+  const lim = sim.cfg.iLimit;
+  drawChart("cc", "tc", [{ f: p => p.iMag, col: C.ink, w: 1.5, name: () => T[lang].k_i, dp: 2 }],
+    0, 12, "A", [{ v: lim, col: sim.cfg.iLimitOn ? C.amber : C.rule }, { v: 10.4, col: C.red }]);
+  const bl = range([p => p.vdc], 40);
+  drawChart("cb", "tb", [{ f: p => p.vdc, col: C.blue, w: 2, name: () => T[lang].k_bus, dp: 1 }],
+    Math.min(bl[0], 290), Math.max(bl[1], 330), "V",
+    [{ v: 400, col: C.red }, { v: 200, col: C.red }, { v: 370, col: C.grey }, { v: 380, col: C.grey }]);
+}
+function pill(id, on, cls) { const e = $(id); e.className = "pill" + (on ? " on " + cls : ""); }
+function readouts() {
+  const s = hist.length ? hist[hist.length - 1] : sim.snapshot();
+  $("r-rpm").textContent = Math.round(s.rpm);
+  $("r-f").textContent = s.fOut.toFixed(1);
+  $("r-tq").textContent = s.torque.toFixed(2);
+  $("r-i").textContent = (s.iMag / Math.SQRT2).toFixed(2);
+  $("r-v").textContent = Math.round(s.vdc);
+  const st = $("st-state");
+  st.textContent = T[lang].states[s.state] + (s.state >= 3 ? " · " + T[lang].faults[s.fault] : "");
+  st.className = "pill on " + (s.state === 2 ? "run" : s.state >= 3 ? "bad" : "info");
+  pill("st-lim", s.limiting, "warn"); pill("st-ovs", s.ovLimiting, "warn"); pill("st-br", s.brake, "warn");
+  pill("st-srch", s.search, "info"); pill("st-mains", !s.mains, "bad");
+  const olr = Math.min(1, s.theta / sim.prot.c.olTrip);
+  $("r-ol").textContent = Math.round(olr * 100) + " %"; $("ol-bar").style.width = (olr * 100).toFixed(1) + "%";
+  let m = "", bad = false;
+  const F = T[lang].faults[s.fault];
+  if (s.state === 4) { m = T[lang].m_lock.replace("{f}", F); bad = true; }
+  else if (s.state === 3) { m = T[lang].m_fault.replace("{f}", F); bad = true; }
+  else if (!s.mains) m = T[lang].m_mains;
+  else if (s.search) m = T[lang].m_srch;
+  else if (s.brake) m = T[lang].m_br;
+  else if (s.ovLimiting) m = T[lang].m_ovs;
+  else if (s.limiting) m = T[lang].m_lim;
+  else if (s.state === 2 && Math.abs(s.fOut) > 0.5 && Math.abs(s.rpm) < 1 && s.load > 0) { m = T[lang].m_stall; bad = true; }
+  else if (s.state === 2 && Math.abs(s.fOut) > 0.5) m = T[lang].m_run.replace("{s}", (s.syncRpm - s.rpm).toFixed(0));
+  else m = T[lang].m_ready;
+  $("msg").textContent = m; $("msg").classList.toggle("bad", bad);
+}
+
+/* ---------- loop ---------- */
+let prev = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+  if (running) advance(dt * SCALES[+$("scale").value]);
+  drawMotor(); drawCharts(); readouts();
+  requestAnimationFrame(frame);
+}
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", colors);
+colors();
+fresh();
+advance(2.0);
+let saved = "tr"; try { saved = localStorage.getItem("pmsm-lang") || "tr"; } catch (e) {}
+setLang(saved === "en" ? "en" : "tr");
+if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { $("scale").value = 0; syncOutputs(); }
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
